@@ -9,7 +9,7 @@ RoverProject/
 ├── docs/                   # ICD (V3), minirover.dbc, divisione lavoro, template GPLv2/Doxygen, relazioni
 ├── reference_st/           # (Locale, ignorata da git) Firmware ufficiale STSW-ROBKIT1 in sola lettura
 ├── firmware/
-│   ├── common/             # Protocollo condiviso: minirover.c/.h (da cantools) + rover_crc8.c/.h
+│   ├── common/             # Protocollo condiviso: minirover.c/.h (da cantools), rover_crc8.c/.h, uart_bridge.c/.h
 │   ├── stm32g0_motors/     # STM32G071: motori, encoder, IMU LSM6DSR, PID 10 ms, UART2
 │   ├── stm32g4_supervisor/ # NUCLEO-G474RE: FDCAN1 (PA11/PA12), temp ADC1, 3x HC-SR04, joystick, Stateflow G4
 │   ├── stm32h7_supervisor/ # STM32H725: SPI5+HW-184, ToF VL53L8CX, Mag LIS2MDL, IMU, VBAT, Stateflow H7
