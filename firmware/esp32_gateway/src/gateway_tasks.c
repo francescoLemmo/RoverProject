@@ -67,6 +67,7 @@ typedef struct {
     uint8_t  active_master_node; /**< NODE_NONE(0), NODE_H7(1), or NODE_G4(2) */
     uint8_t  uart_link_ok;       /**< 1 once valid UART frames are flowing from G0 */
     uint8_t  g0_alive;           /**< 1 if valid G0 telemetry received within 60 ms */
+    uint8_t  bt_joy_connected;   /**< 1 if 8BitDo BLE HID controller is connected */
     uint8_t  uart_err_cnt;       /**< Saturating UART parser/CRC8_U error counter */
     uint8_t  can_err_cnt;        /**< Saturating CAN CRC/bus error counter */
     uint32_t last_master_cmd_ms; /**< Timestamp of last valid active master actuation cmd */
@@ -539,6 +540,7 @@ static void task_diag(void *arg)
         diag.uart_link_ok       = snap.uart_link_ok;
         diag.g0_alive           = snap.g0_alive;
         diag.active_master_node = snap.active_master_node;
+        diag.bt_joy_connected   = snap.bt_joy_connected;
         diag.uart_err_cnt       = snap.uart_err_cnt;
         diag.can_err_cnt        = snap.can_err_cnt;
         diag.seq_cnt            = seq_cnt++;
@@ -566,11 +568,12 @@ static void task_diag(void *arg)
         log_div++;
         if (log_div >= GW_DIAG_LOG_DIVIDER) {
             log_div = 0U;
-            printf("[ESP_DIAG] TX 0x513 seq=%3u | master=%s | g0=%u | uart=%u | can_rx=%lu | uart_rx=%lu | err(C/U)=%u/%u\r\n",
+            printf("[ESP_DIAG] TX 0x513 seq=%3u | master=%s | g0=%u | uart=%u | bt=%u | can_rx=%lu | uart_rx=%lu | err(C/U)=%u/%u\r\n",
                    diag.seq_cnt,
                    gw_node_name(snap.active_master_node),
                    snap.g0_alive,
                    snap.uart_link_ok,
+                   snap.bt_joy_connected,
                    (unsigned long)snap.can_rx_total,
                    (unsigned long)snap.uart_rx_total,
                    snap.can_err_cnt,

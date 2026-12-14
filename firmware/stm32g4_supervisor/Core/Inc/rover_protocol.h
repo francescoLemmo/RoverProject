@@ -1,6 +1,6 @@
 /**
  * @file    rover_protocol.h
- * @brief   Umbrella protocol header for the Mini Rover (ICD v3.0).
+ * @brief   Umbrella protocol header for the Mini Rover (ICD v5.0).
  *          Wraps the cantools-generated CAN database (minirover.h) and
  *          end-to-end CRC-8/sequence helpers (rover_crc8.h) with bus-level
  *          timing and tolerance constants.

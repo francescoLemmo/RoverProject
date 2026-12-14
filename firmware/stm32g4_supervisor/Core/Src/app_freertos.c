@@ -629,12 +629,13 @@ static void CAN_HandleRxFrame(const FDCAN_RxHeaderTypeDef *hdr, const uint8_t *d
     {
       esp_log_div = 0U;
       snprintf(line, sizeof(line),
-               "[CAN_RX] ID=0x513 (ESP32) | seq=%3u (%s) | master=%u | g0=%u | uart=%u | err=%u/%u | CRC=OK\r\n",
+               "[CAN_RX] ID=0x513 (ESP32) | seq=%3u (%s) | master=%u | g0=%u | uart=%u | bt=%u | err=%u/%u | CRC=OK\r\n",
                (unsigned int)esp_msg.seq_cnt,
                seq_fresh ? "OK" : "STALE",
                (unsigned int)esp_msg.active_master_node,
                (unsigned int)esp_msg.g0_alive,
                (unsigned int)esp_msg.uart_link_ok,
+               (unsigned int)esp_msg.bt_joy_connected,
                (unsigned int)esp_msg.can_err_cnt,
                (unsigned int)esp_msg.uart_err_cnt);
       UART_Log(line);
