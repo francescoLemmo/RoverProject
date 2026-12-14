@@ -1,0 +1,284 @@
+VERSION "3.0"
+
+
+NS_ :
+	NS_DESC_
+	CM_
+	BA_DEF_
+	BA_
+	VAL_
+	CAT_DEF_
+	CAT_
+	FILTER
+	BA_DEF_DEF_
+	EV_DATA_
+	ENVVAR_DATA_
+	SGTYPE_
+	SGTYPE_VAL_
+	BA_DEF_SGTYPE_
+	BA_SGTYPE_
+	SIG_TYPE_REF_
+	VAL_TABLE_
+	SIG_GROUP_
+	SIG_VALTYPE_
+	SIGTYPE_VALTYPE_
+	BO_TX_BU_
+	BA_DEF_REL_
+	BA_REL_
+	BA_DEF_DEF_REL_
+	BU_SG_REL_
+	BU_EV_REL_
+	BU_BO_REL_
+	SG_MUL_VAL_
+
+BS_:
+
+BU_: H7 G4 ESP32
+
+
+BO_ 9 CAN_H7_ESTOP: 4 H7
+ SG_ stop_reason : 0|8@1+ (1,0) [0|12] "" G4,ESP32
+ SG_ hard_lock : 8|1@1+ (1,0) [0|1] "" G4,ESP32
+ SG_ seq_cnt : 16|8@1+ (1,0) [0|255] "" G4,ESP32
+ SG_ crc8 : 24|8@1+ (1,0) [0|255] "" G4,ESP32
+
+BO_ 10 CAN_G4_ESTOP: 4 G4
+ SG_ stop_reason : 0|8@1+ (1,0) [0|12] "" H7,ESP32
+ SG_ hard_lock : 8|1@1+ (1,0) [0|1] "" H7,ESP32
+ SG_ seq_cnt : 16|8@1+ (1,0) [0|255] "" H7,ESP32
+ SG_ crc8 : 24|8@1+ (1,0) [0|255] "" H7,ESP32
+
+BO_ 265 CAN_H7_CONSENSUS: 8 H7
+ SG_ sys_mode : 0|2@1+ (1,0) [0|3] "" G4
+ SG_ derating_lvl : 2|2@1+ (1,0) [0|3] "" G4
+ SG_ maneuver_cmd : 4|4@1+ (1,0) [0|15] "" G4
+ SG_ v_prop : 8|16@1- (0.001,0) [-32.768|32.767] "m/s" G4
+ SG_ w_prop : 24|16@1- (0.001,0) [-32.768|32.767] "rad/s" G4
+ SG_ partner_lost : 40|1@1+ (1,0) [0|1] "" G4
+ SG_ g0_esp_lost : 41|1@1+ (1,0) [0|1] "" G4
+ SG_ joy_lost : 42|1@1+ (1,0) [0|1] "" G4
+ SG_ sonar_fault : 43|1@1+ (1,0) [0|1] "" G4
+ SG_ tof_or_mag_fault : 44|1@1+ (1,0) [0|1] "" G4
+ SG_ thermal_alert : 45|1@1+ (1,0) [0|1] "" G4
+ SG_ battery_low : 46|1@1+ (1,0) [0|1] "" G4
+ SG_ critical_fault : 47|1@1+ (1,0) [0|1] "" G4
+ SG_ seq_cnt : 48|8@1+ (1,0) [0|255] "" G4
+ SG_ crc8 : 56|8@1+ (1,0) [0|255] "" G4
+
+BO_ 266 CAN_G4_CONSENSUS: 8 G4
+ SG_ sys_mode : 0|2@1+ (1,0) [0|3] "" H7
+ SG_ derating_lvl : 2|2@1+ (1,0) [0|3] "" H7
+ SG_ maneuver_cmd : 4|4@1+ (1,0) [0|15] "" H7
+ SG_ v_prop : 8|16@1- (0.001,0) [-32.768|32.767] "m/s" H7
+ SG_ w_prop : 24|16@1- (0.001,0) [-32.768|32.767] "rad/s" H7
+ SG_ partner_lost : 40|1@1+ (1,0) [0|1] "" H7
+ SG_ g0_esp_lost : 41|1@1+ (1,0) [0|1] "" H7
+ SG_ joy_lost : 42|1@1+ (1,0) [0|1] "" H7
+ SG_ sonar_fault : 43|1@1+ (1,0) [0|1] "" H7
+ SG_ tof_or_mag_fault : 44|1@1+ (1,0) [0|1] "" H7
+ SG_ thermal_alert : 45|1@1+ (1,0) [0|1] "" H7
+ SG_ battery_low : 46|1@1+ (1,0) [0|1] "" H7
+ SG_ critical_fault : 47|1@1+ (1,0) [0|1] "" H7
+ SG_ seq_cnt : 48|8@1+ (1,0) [0|255] "" H7
+ SG_ crc8 : 56|8@1+ (1,0) [0|255] "" H7
+
+BO_ 521 CAN_H7_ACTUATION_CMD: 8 H7
+ SG_ sys_mode : 0|2@1+ (1,0) [0|3] "" ESP32,G4
+ SG_ derating_lvl : 2|2@1+ (1,0) [0|3] "" ESP32,G4
+ SG_ maneuver_cmd : 4|4@1+ (1,0) [0|15] "" ESP32,G4
+ SG_ v_ref : 8|16@1- (0.001,0) [-32.768|32.767] "m/s" ESP32,G4
+ SG_ w_ref : 24|16@1- (0.001,0) [-32.768|32.767] "rad/s" ESP32,G4
+ SG_ enable_motors : 40|1@1+ (1,0) [0|1] "" ESP32,G4
+ SG_ smooth_brake : 41|1@1+ (1,0) [0|1] "" ESP32,G4
+ SG_ reset_odom : 42|1@1+ (1,0) [0|1] "" ESP32,G4
+ SG_ rev_direct_rsv : 43|1@1+ (1,0) [0|1] "" ESP32,G4
+ SG_ seq_cnt : 48|8@1+ (1,0) [0|255] "" ESP32,G4
+ SG_ crc8 : 56|8@1+ (1,0) [0|255] "" ESP32,G4
+
+BO_ 522 CAN_G4_ACTUATION_CMD: 8 G4
+ SG_ sys_mode : 0|2@1+ (1,0) [0|3] "" ESP32,H7
+ SG_ derating_lvl : 2|2@1+ (1,0) [0|3] "" ESP32,H7
+ SG_ maneuver_cmd : 4|4@1+ (1,0) [0|15] "" ESP32,H7
+ SG_ v_ref : 8|16@1- (0.001,0) [-32.768|32.767] "m/s" ESP32,H7
+ SG_ w_ref : 24|16@1- (0.001,0) [-32.768|32.767] "rad/s" ESP32,H7
+ SG_ enable_motors : 40|1@1+ (1,0) [0|1] "" ESP32,H7
+ SG_ smooth_brake : 41|1@1+ (1,0) [0|1] "" ESP32,H7
+ SG_ reset_odom : 42|1@1+ (1,0) [0|1] "" ESP32,H7
+ SG_ rev_direct_rsv : 43|1@1+ (1,0) [0|1] "" ESP32,H7
+ SG_ seq_cnt : 48|8@1+ (1,0) [0|255] "" ESP32,H7
+ SG_ crc8 : 56|8@1+ (1,0) [0|255] "" ESP32,H7
+
+BO_ 780 CAN_G0_ODOM: 8 ESP32
+ SG_ v_l_meas : 0|16@1- (0.001,0) [-32.768|32.767] "m/s" H7,G4
+ SG_ v_r_meas : 16|16@1- (0.001,0) [-32.768|32.767] "m/s" H7,G4
+ SG_ mot_l_fault : 32|1@1+ (1,0) [0|1] "" H7,G4
+ SG_ mot_r_fault : 33|1@1+ (1,0) [0|1] "" H7,G4
+ SG_ enc_l_fault : 34|1@1+ (1,0) [0|1] "" H7,G4
+ SG_ enc_r_fault : 35|1@1+ (1,0) [0|1] "" H7,G4
+ SG_ imu_fault : 36|1@1+ (1,0) [0|1] "" H7,G4
+ SG_ motor_stall : 37|1@1+ (1,0) [0|1] "" H7,G4
+ SG_ uart_timeout_stop : 38|1@1+ (1,0) [0|1] "" H7,G4
+ SG_ motors_enabled : 39|1@1+ (1,0) [0|1] "" H7,G4
+ SG_ pwm_avg_pct : 40|8@1+ (1,0) [0|100] "%" H7,G4
+ SG_ seq_cnt : 48|8@1+ (1,0) [0|255] "" H7,G4
+ SG_ crc8 : 56|8@1+ (1,0) [0|255] "" H7,G4
+
+BO_ 785 CAN_H7_IMU: 8 H7
+ SG_ pitch_h7 : 0|16@1- (0.01,0) [-180|180] "deg" G4
+ SG_ roll_h7 : 16|16@1- (0.01,0) [-180|180] "deg" G4
+ SG_ yaw_rate_h7 : 32|16@1- (0.001,0) [-32.768|32.767] "rad/s" G4
+ SG_ seq_cnt : 48|8@1+ (1,0) [0|255] "" G4
+ SG_ crc8 : 56|8@1+ (1,0) [0|255] "" G4
+
+BO_ 788 CAN_G0_IMU: 8 ESP32
+ SG_ pitch : 0|16@1- (0.01,0) [-180|180] "deg" H7,G4
+ SG_ roll : 16|16@1- (0.01,0) [-180|180] "deg" H7,G4
+ SG_ yaw_rate : 32|16@1- (0.001,0) [-32.768|32.767] "rad/s" H7,G4
+ SG_ seq_cnt : 48|8@1+ (1,0) [0|255] "" H7,G4
+ SG_ crc8 : 56|8@1+ (1,0) [0|255] "" H7,G4
+
+BO_ 796 CAN_G0_POSE: 8 ESP32
+ SG_ pos_x : 0|16@1- (0.001,0) [-32.768|32.767] "m" H7,G4
+ SG_ pos_y : 16|16@1- (0.001,0) [-32.768|32.767] "m" H7,G4
+ SG_ theta : 32|16@1- (0.01,0) [-180|180] "deg" H7,G4
+ SG_ seq_cnt : 48|8@1+ (1,0) [0|255] "" H7,G4
+ SG_ crc8 : 56|8@1+ (1,0) [0|255] "" H7,G4
+
+BO_ 1034 CAN_G4_JOYSTICK: 7 G4
+ SG_ joy_x : 0|16@1- (0.1,0) [-100|100] "%" H7
+ SG_ joy_y : 16|16@1- (0.1,0) [-100|100] "%" H7
+ SG_ btn_estop : 32|1@1+ (1,0) [0|1] "" H7
+ SG_ btn_rearm : 33|1@1+ (1,0) [0|1] "" H7
+ SG_ rev_unlock_rsv : 34|1@1+ (1,0) [0|1] "" H7
+ SG_ joy_valid : 39|1@1+ (1,0) [0|1] "" H7
+ SG_ seq_cnt : 40|8@1+ (1,0) [0|255] "" H7
+ SG_ crc8 : 48|8@1+ (1,0) [0|255] "" H7
+
+BO_ 1042 CAN_G4_SONARS: 8 G4
+ SG_ sonar_front_cm : 0|12@1+ (1,0) [0|4095] "cm" H7
+ SG_ sonar_left_cm : 12|12@1+ (1,0) [0|4095] "cm" H7
+ SG_ sonar_right_cm : 24|12@1+ (1,0) [0|4095] "cm" H7
+ SG_ sonar_left_valid : 36|1@1+ (1,0) [0|1] "" H7
+ SG_ sonar_front_valid : 37|1@1+ (1,0) [0|1] "" H7
+ SG_ sonar_right_valid : 38|1@1+ (1,0) [0|1] "" H7
+ SG_ sonar_last_id : 39|2@1+ (1,0) [0|2] "" H7
+ SG_ seq_cnt : 48|8@1+ (1,0) [0|255] "" H7
+ SG_ crc8 : 56|8@1+ (1,0) [0|255] "" H7
+
+BO_ 1049 CAN_H7_PERCEPTION: 8 H7
+ SG_ heading : 0|16@1+ (0.01,0) [0|359.99] "deg" G4
+ SG_ tof_front_cm : 16|8@1+ (1,0) [0|255] "cm" G4
+ SG_ tof_left_cm : 24|8@1+ (1,0) [0|255] "cm" G4
+ SG_ tof_right_cm : 32|8@1+ (1,0) [0|255] "cm" G4
+ SG_ cliff : 40|1@1+ (1,0) [0|1] "" G4
+ SG_ tof_ok : 41|1@1+ (1,0) [0|1] "" G4
+ SG_ mag_ok : 42|1@1+ (1,0) [0|1] "" G4
+ SG_ obs_15cm : 43|1@1+ (1,0) [0|1] "" G4
+ SG_ heading_valid : 44|1@1+ (1,0) [0|1] "" G4
+ SG_ seq_cnt : 48|8@1+ (1,0) [0|255] "" G4
+ SG_ crc8 : 56|8@1+ (1,0) [0|255] "" G4
+
+BO_ 1290 CAN_G4_DIAG: 6 G4
+ SG_ temp_g4 : 0|16@1- (0.01,0) [-40|125] "degC" H7
+ SG_ thermal_state : 16|8@1+ (1,0) [0|2] "" H7
+ SG_ can_err_cnt : 24|8@1+ (1,0) [0|255] "" H7
+ SG_ seq_cnt : 32|8@1+ (1,0) [0|255] "" H7
+ SG_ crc8 : 40|8@1+ (1,0) [0|255] "" H7
+
+BO_ 1299 CAN_ESP32_DIAG: 6 ESP32
+ SG_ uart_link_ok : 0|1@1+ (1,0) [0|1] "" H7,G4
+ SG_ g0_alive : 1|1@1+ (1,0) [0|1] "" H7,G4
+ SG_ active_master_node : 2|3@1+ (1,0) [0|7] "" H7,G4
+ SG_ uart_err_cnt : 8|8@1+ (1,0) [0|255] "" H7,G4
+ SG_ can_err_cnt : 16|8@1+ (1,0) [0|255] "" H7,G4
+ SG_ seq_cnt : 32|8@1+ (1,0) [0|255] "" H7,G4
+ SG_ crc8 : 40|8@1+ (1,0) [0|255] "" H7,G4
+
+BO_ 1305 CAN_H7_DIAG: 6 H7
+ SG_ vbat : 0|8@1+ (0.1,0) [0|25.5] "V" G4
+ SG_ vbat_low : 8|1@1+ (1,0) [0|1] "" G4
+ SG_ vbat_crit : 9|1@1+ (1,0) [0|1] "" G4
+ SG_ imu_h7_ok : 10|1@1+ (1,0) [0|1] "" G4
+ SG_ sd_ok : 11|1@1+ (1,0) [0|1] "" G4
+ SG_ can_err_cnt : 16|8@1+ (1,0) [0|255] "" G4
+ SG_ seq_cnt : 32|8@1+ (1,0) [0|255] "" G4
+ SG_ crc8 : 40|8@1+ (1,0) [0|255] "" G4
+
+
+
+CM_ "Mini Rover Fault-Tolerant CAN 2.0A Database v3.0 (250 kbps, Sample Point 75%, Little-Endian). Structured 11-bit ID = (PRIORITY<<8)|(MSG_TYPE<<3)|SRC_NODE (1=H7, 2=G4, 3=ESP32, 4=G0). CRC-8 (poly 0x07, init 0x00) computed end-to-end over [id_lo, id_hi, B0..B(DLC-2)] by the original producer (including STM32G0 for 0x30C/0x314/0x31C; ESP32 forwards payload unchanged). Receiver policy: bad CRC discards frame and increments can_err_cnt without updating prev_seq or last_rx_tick; seq_cnt is fresh iff 1 <= ((new-prev) mod 256) <= 127 (0 or >127 discarded without updating last_rx_tick); partition/node timeout = 3*T_frame (60 ms for 20 ms frames, i.e. 3 consecutive lost/corrupt frames; 120 ms for G0 actuation watchdog).";
+CM_ BO_ 9 "Emergency Stop from H7 primary supervisor (0x009): sent immediately on onset (<10 ms) and repeated every 20 ms with incremented seq_cnt while EMERGENCY state remains active.";
+CM_ BO_ 10 "Emergency Stop from G4 secondary supervisor (0x00A): sent immediately on onset (<10 ms) and repeated every 20 ms with incremented seq_cnt while EMERGENCY state remains active.";
+CM_ BO_ 265 "Periodic supervision proposal and fault status from H7 (0x109, 20 ms).";
+CM_ BO_ 266 "Periodic supervision proposal and fault status from G4 (0x10A, 20 ms).";
+CM_ BO_ 521 "Periodic actuation setpoint from H7 primary master (0x209, 20 ms).";
+CM_ BO_ 522 "Periodic actuation setpoint from G4 degraded master (0x20A, 20 ms, active only when H7 is isolated).";
+CM_ BO_ 780 "Wheel speeds, G0 actuator/encoder status and average PWM (0x30C, 20 ms). Payload and CRC-8 computed by STM32G0 and forwarded transparently by ESP32 (end-to-end UART+CAN protection).";
+CM_ BO_ 785 "Redundant IMU data (LSM6DSV16BX) from H7 primary supervisor (0x311, 40 ms).";
+CM_ BO_ 788 "Motor board IMU data (LSM6DSR, 0x314, 40 ms). Payload and CRC-8 computed by STM32G0 and forwarded transparently by ESP32.";
+CM_ BO_ 796 "Midpoint odometry pose (x, y, theta, 0x31C, 40 ms). Payload and CRC-8 computed by STM32G0 and forwarded transparently by ESP32. pos_x/pos_y saturate at +/-32.767 m (no wrap); theta wraps in [-180, +180) deg.";
+CM_ BO_ 1034 "Normalized joystick axes and user buttons from G4 (0x40A, 20 ms).";
+CM_ BO_ 1042 "Three HC-SR04 ultrasonic ranges (TDM, 1 ping per 30 ms) from G4 (0x412, 30 ms).";
+CM_ BO_ 1049 "MotionEC heading and VL53L8CX 3-zone ToF perception from H7 (0x419, 50 ms).";
+CM_ BO_ 1290 "Internal MCU die temperature and thermal status from G4 (0x50A, 200 ms).";
+CM_ BO_ 1299 "CAN-UART gateway health and active master indicator from ESP32 (0x513, 200 ms).";
+CM_ BO_ 1305 "Battery voltage (PF5 ADC3_INP4) and H7 subsystem health flags (0x519, 200 ms).";
+CM_ SG_ 9 hard_lock "1 = requires power-cycle to clear; 0 = rearmable via BTN2.";
+CM_ SG_ 10 hard_lock "1 = requires power-cycle to clear; 0 = rearmable via BTN2.";
+CM_ SG_ 796 pos_x "Odometry X coordinate in meters (scale 0.001). Saturates at INT16_MIN/INT16_MAX (-32.768/+32.767 m, no wrap-around); reset via act_flags.reset_odom.";
+CM_ SG_ 796 pos_y "Odometry Y coordinate in meters (scale 0.001). Saturates at INT16_MIN/INT16_MAX (-32.768/+32.767 m, no wrap-around); reset via act_flags.reset_odom.";
+CM_ SG_ 796 theta "Odometry heading angle in degrees (scale 0.01), wrapped to [-180.00, +180.00) deg.";
+CM_ SG_ 1042 sonar_front_cm "Front HC-SR04 distance in cm (4095=NO_ECHO, 4094=SENSOR_FAULT).";
+CM_ SG_ 1042 sonar_left_cm "Left (-45 deg) HC-SR04 distance in cm (4095=NO_ECHO, 4094=SENSOR_FAULT).";
+CM_ SG_ 1042 sonar_right_cm "Right (+45 deg) HC-SR04 distance in cm (4095=NO_ECHO, 4094=SENSOR_FAULT).";
+CM_ SG_ 1049 tof_front_cm "VL53L8CX front zone (cols 2..5) min distance in cm (255=OUT_OF_RANGE).";
+CM_ SG_ 1049 tof_left_cm "VL53L8CX left zone (cols 0..1) min distance in cm (255=OUT_OF_RANGE).";
+CM_ SG_ 1049 tof_right_cm "VL53L8CX right zone (cols 6..7) min distance in cm (255=OUT_OF_RANGE).";
+CM_ SG_ 1290 temp_g4 "STM32G4 internal die temperature in centi-degrees Celsius (scale 0.01).";
+
+BA_DEF_  "BusType" STRING ;
+BA_DEF_ BO_  "GenMsgCycleTime" INT 0 65535;
+BA_DEF_DEF_  "BusType" "CAN";
+BA_DEF_DEF_  "GenMsgCycleTime" 0;
+BA_ "BusType" "CAN";
+BA_ "GenMsgCycleTime" BO_ 9 20;
+BA_ "GenMsgCycleTime" BO_ 10 20;
+BA_ "GenMsgCycleTime" BO_ 265 20;
+BA_ "GenMsgCycleTime" BO_ 266 20;
+BA_ "GenMsgCycleTime" BO_ 521 20;
+BA_ "GenMsgCycleTime" BO_ 522 20;
+BA_ "GenMsgCycleTime" BO_ 780 20;
+BA_ "GenMsgCycleTime" BO_ 785 40;
+BA_ "GenMsgCycleTime" BO_ 788 40;
+BA_ "GenMsgCycleTime" BO_ 796 40;
+BA_ "GenMsgCycleTime" BO_ 1034 20;
+BA_ "GenMsgCycleTime" BO_ 1042 30;
+BA_ "GenMsgCycleTime" BO_ 1049 50;
+BA_ "GenMsgCycleTime" BO_ 1290 200;
+BA_ "GenMsgCycleTime" BO_ 1299 200;
+BA_ "GenMsgCycleTime" BO_ 1305 200;
+
+VAL_ 9 stop_reason 0 "STOP_NONE" 1 "STOP_USER_BUTTON" 2 "STOP_OBSTACLE_SONAR" 3 "STOP_TOF_CLIFF" 4 "STOP_IMU_PITCH_UP" 5 "STOP_THERMAL_CRIT" 6 "STOP_ACTUATOR_FAULT" 7 "STOP_ODOM_FAULT" 8 "STOP_DUAL_IMU_FAULT" 9 "STOP_MOTOR_STALL" 10 "STOP_REMOTE_LOST" 11 "STOP_COMM_LOST" 12 "STOP_BATTERY_CRIT" ;
+VAL_ 10 stop_reason 0 "STOP_NONE" 1 "STOP_USER_BUTTON" 2 "STOP_OBSTACLE_SONAR" 3 "STOP_TOF_CLIFF" 4 "STOP_IMU_PITCH_UP" 5 "STOP_THERMAL_CRIT" 6 "STOP_ACTUATOR_FAULT" 7 "STOP_ODOM_FAULT" 8 "STOP_DUAL_IMU_FAULT" 9 "STOP_MOTOR_STALL" 10 "STOP_REMOTE_LOST" 11 "STOP_COMM_LOST" 12 "STOP_BATTERY_CRIT" ;
+VAL_ 265 sys_mode 0 "SYS_MODE_INIT" 1 "SYS_MODE_NORMAL" 2 "SYS_MODE_DEGRADED" 3 "SYS_MODE_EMERGENCY" ;
+VAL_ 265 derating_lvl 0 "DERATING_NONE" 1 "DERATING_50_PCT" 2 "DERATING_30_PCT" 3 "DERATING_STOP" ;
+VAL_ 265 maneuver_cmd 0 "CMD_STOP" 1 "CMD_DRIVE_MANUAL" 2 "CMD_BRAKE_SMOOTH" 3 "CMD_BRAKE_EMERGENCY" 4 "CMD_EVADE_LEFT" 5 "CMD_EVADE_RIGHT" 6 "CMD_ROTATE_ESCAPE_L" 7 "CMD_ROTATE_ESCAPE_R" 8 "CMD_REVERSE_EVADE" 9 "CMD_BRAKE_DOWNHILL" ;
+VAL_ 266 sys_mode 0 "SYS_MODE_INIT" 1 "SYS_MODE_NORMAL" 2 "SYS_MODE_DEGRADED" 3 "SYS_MODE_EMERGENCY" ;
+VAL_ 266 derating_lvl 0 "DERATING_NONE" 1 "DERATING_50_PCT" 2 "DERATING_30_PCT" 3 "DERATING_STOP" ;
+VAL_ 266 maneuver_cmd 0 "CMD_STOP" 1 "CMD_DRIVE_MANUAL" 2 "CMD_BRAKE_SMOOTH" 3 "CMD_BRAKE_EMERGENCY" 4 "CMD_EVADE_LEFT" 5 "CMD_EVADE_RIGHT" 6 "CMD_ROTATE_ESCAPE_L" 7 "CMD_ROTATE_ESCAPE_R" 8 "CMD_REVERSE_EVADE" 9 "CMD_BRAKE_DOWNHILL" ;
+VAL_ 521 sys_mode 0 "SYS_MODE_INIT" 1 "SYS_MODE_NORMAL" 2 "SYS_MODE_DEGRADED" 3 "SYS_MODE_EMERGENCY" ;
+VAL_ 521 derating_lvl 0 "DERATING_NONE" 1 "DERATING_50_PCT" 2 "DERATING_30_PCT" 3 "DERATING_STOP" ;
+VAL_ 521 maneuver_cmd 0 "CMD_STOP" 1 "CMD_DRIVE_MANUAL" 2 "CMD_BRAKE_SMOOTH" 3 "CMD_BRAKE_EMERGENCY" 4 "CMD_EVADE_LEFT" 5 "CMD_EVADE_RIGHT" 6 "CMD_ROTATE_ESCAPE_L" 7 "CMD_ROTATE_ESCAPE_R" 8 "CMD_REVERSE_EVADE" 9 "CMD_BRAKE_DOWNHILL" ;
+VAL_ 522 sys_mode 0 "SYS_MODE_INIT" 1 "SYS_MODE_NORMAL" 2 "SYS_MODE_DEGRADED" 3 "SYS_MODE_EMERGENCY" ;
+VAL_ 522 derating_lvl 0 "DERATING_NONE" 1 "DERATING_50_PCT" 2 "DERATING_30_PCT" 3 "DERATING_STOP" ;
+VAL_ 522 maneuver_cmd 0 "CMD_STOP" 1 "CMD_DRIVE_MANUAL" 2 "CMD_BRAKE_SMOOTH" 3 "CMD_BRAKE_EMERGENCY" 4 "CMD_EVADE_LEFT" 5 "CMD_EVADE_RIGHT" 6 "CMD_ROTATE_ESCAPE_L" 7 "CMD_ROTATE_ESCAPE_R" 8 "CMD_REVERSE_EVADE" 9 "CMD_BRAKE_DOWNHILL" ;
+VAL_ 1042 sonar_front_cm 4094 "SENSOR_FAULT" 4095 "NO_ECHO" ;
+VAL_ 1042 sonar_left_cm 4094 "SENSOR_FAULT" 4095 "NO_ECHO" ;
+VAL_ 1042 sonar_right_cm 4094 "SENSOR_FAULT" 4095 "NO_ECHO" ;
+VAL_ 1042 sonar_last_id 0 "SONAR_LEFT" 1 "SONAR_FRONT" 2 "SONAR_RIGHT" ;
+VAL_ 1049 tof_front_cm 255 "OUT_OF_RANGE" ;
+VAL_ 1049 tof_left_cm 255 "OUT_OF_RANGE" ;
+VAL_ 1049 tof_right_cm 255 "OUT_OF_RANGE" ;
+VAL_ 1290 thermal_state 0 "THERMAL_OK" 1 "THERMAL_WARN" 2 "THERMAL_CRIT" ;
+VAL_ 1299 active_master_node 0 "NODE_NONE" 1 "NODE_H7" 2 "NODE_G4" 3 "NODE_ESP32" 4 "NODE_G0" ;
+

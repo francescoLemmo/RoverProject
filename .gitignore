@@ -1,0 +1,46 @@
+# STM32CubeIDE / Eclipse / Build artifacts
+Debug/
+Release/
+build/
+*.o
+*.d
+*.elf
+*.bin
+*.hex
+*.map
+*.list
+*.su
+*.cyclo
+*.launch
+.metadata/
+.settings/
+.mxproject
+ws_cube/
+
+# Vendor ST SDK (each team member downloads STSW-ROBKIT1 locally)
+reference_st/
+
+# ESP-IDF / PlatformIO / CLion / Python
+.pio/
+managed_components/
+sdkconfig.old
+.idea/
+cmake-build-*/
+__pycache__/
+*.pyc
+
+# MATLAB / Simulink
+*.asv
+*.slxc
+slprj/
+*.autosave
+
+# Doxygen output
+docs/html/
+docs/latex/
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+*.swp
+.vscode/.browse.c_cpp.db*
