@@ -412,13 +412,12 @@ La separazione esplicita sui due core Xtensa LX7 isola completamente il traffico
 ## 10. Punti Aperti (da chiudere prima del congelamento)
 
 1. **Modello esatto 8BitDo & mappatura tasti (`BTN1`/`BTN2`):** confermare la modalità **BLE HID** supportata dal controller 8BitDo disponibile (l'`ESP32-S3` non ha Bluetooth Classic) e fissare i tasti fisici per `BTN1` (E-Stop), `BTN2` (Rearm) e stick di guida.
-2. **Allineamento `minirover.dbc` e `firmware/common/minirover.c/.h` a V5.0:** rinominare `BO_ 1034 CAN_G4_JOYSTICK` → **`BO_ 1035 CAN_ESP32_JOYSTICK`** (`Tx: ESP32`, `Rx: H7, G4`), aggiungere `bt_joy_connected` in `0x513` (`BO_ 1299`), validare su SavvyCAN e rigenerare con `cantools`.
-3. **Limiti cinematici (`v_max_nom`, `w_max_nom`, `a_max`, `a_smooth`):** confermare dopo l'identificazione dei motori (EDC); ricalcolare §2.1 se cambiano.
-4. **Soglie batteria (`H7`):** dipendono dal pacco reale (NiMH 6×AA o Li-Ion 2S).
-5. **Soglie `ω_th` / `Δω_th`** della disambiguazione su `G0`: da tarare a banco.
-6. **Budget WCET degli stub:** da assegnare nella relazione RTSA dopo le prime misure reali.
+2. **Limiti cinematici (`v_max_nom`, `w_max_nom`, `a_max`, `a_smooth`):** confermare dopo l'identificazione dei motori (EDC); ricalcolare §2.1 se cambiano.
+3. **Soglie batteria (`H7`):** dipendono dal pacco reale (NiMH 6×AA o Li-Ion 2S).
+4. **Soglie `ω_th` / `Δω_th`** della disambiguazione su `G0`: da tarare a banco.
+5. **Budget WCET degli stub:** da assegnare nella relazione RTSA dopo le prime misure reali.
 
-*(Chiusi rispetto a V3.0: spostamento `FDCAN1` su `PA11/PA12`, bus CAN `G4 ↔ ESP32-S3` a `250 kbps / SP 75%` e loopback `UART2` verificati su hardware reale.)*
+*(Chiusi rispetto a V3.0: spostamento `FDCAN1` su `PA11/PA12`, bus CAN `G4 ↔ ESP32-S3` a `250 kbps / SP 75%`, loopback `UART2`, aggiornamento `minirover.dbc` + `minirover.c/.h` a V5.0 con `0x40B` e `bt_joy_connected`, `T_G4_Sonar_TDM` su `G4`, unificazione `rover_protocol.h` in `firmware/common/`, unit test host e tool di esportazione deliverable.)*
 
 ---
 
@@ -429,8 +428,9 @@ La separazione esplicita sui due core Xtensa LX7 isola completamente il traffico
    * `minirover-edc`: modelli MATLAB/Simulink e librerie C (PID, cinematica, rampa, ToF a 3 zone, Pitch/Roll) con annotazione delle parti auto-generate.
    * `minirover-aes`: sistema integrato per le 4 unità, UML + Stateflow, Fritzing + foto/video, suite di test, 3 manuali, video finale.
 2. **Licenze:** intestazione **`GPL-2.0-or-later` + Doxygen** (commenti in inglese) su tutti i file scritti dal team; annotare i file generati (`cantools`, CubeMX, Embedded Coder). **Non modificare** le intestazioni dei file vendor ST (`Drivers/`, `Middlewares/`, BSD-3-Clause o `SLA0095`).
-3. **Stato allineamento codice a V5.0:**
-   * **`firmware/common/`:** `rover_crc8.c/.h` e `uart_bridge.c/.h` già conformi a V5.0; `minirover.c/.h` da rigenerare dopo l'aggiornamento `0x40A → 0x40B` e `bt_joy_connected` in `docs/minirover.dbc`.
-   * **`firmware/stm32g4_supervisor/`:** CAN `250 kbps` (`PA11/PA12`), `T_G4_Temp_Health`, `T_G4_CAN_Rx` e `T_G4_Emergency` operativi e verificati a banco; da aggiungere ricezione `0x40B`, `T_G4_Sonar_TDM` e `T_G4_Supervisor` (Stateflow G4).
-   * **`firmware/esp32_gateway/`:** `T_ESP_CAN2UART`, `T_ESP_UART2CAN` e `T_ESP_Diag` operativi e verificati a banco con `G4`; da aggiungere Host BLE HID (`T_ESP_BT_Joy` su Core 0) e TX di `0x40B`.
-   * **`docs/official/Relazione_*.md`:** da allineare alla V5.0 (16 frame con `0x40B`, `ESP32-S3` dual-core BLE, 5 task su `G4`).
+3. **Stato allineamento codice e deliverable a V5.0:**
+   * **`firmware/common/` & `tests/unit_protocol/`:** `rover_protocol.h`, `minirover.c/.h` (da `docs/minirover.dbc` v5.0 con `0x40B` e `bt_joy_connected`), `rover_crc8.c/.h`, `uart_bridge.c/.h` e suite unit test host allineati a V5.0.
+   * **`firmware/stm32g4_supervisor/`:** CAN `250 kbps` (`PA11/PA12`), `T_G4_Temp_Health` (`0x50A`), `T_G4_CAN_Rx`, `T_G4_Emergency` (`0x00A`) e `T_G4_Sonar_TDM` (`0x412`) operativi e verificati a banco; da aggiungere ricezione `0x40B` e `T_G4_Supervisor` (`G4_Supervisor` Stateflow).
+   * **`firmware/esp32_gateway/`:** `T_ESP_CAN2UART`, `T_ESP_UART2CAN` e `T_ESP_Diag` (`0x513`) operativi e verificati a banco con `G4`; da aggiungere Host BLE HID (`T_ESP_BT_Joy` su Core 0) e TX di `0x40B`.
+   * **`firmware/stm32h7_supervisor/` & `firmware/stm32g0_motors/`:** da implementare (prossimi step: `SPI5 + HW-184/MCP2515` + FreeRTOS su `H7`, motori/PID/IMU/UART2 su `G0`).
+   * **`tools/export_deliverables.py`, `Doxyfile`, `docs/official/Relazione_*.md`:** allineati a V5.0 (`16` frame CAN con `0x40B`, `ESP32-S3` dual-core BLE, 5 task su `G4`, 7 task su `H7`, entrambi i supervisori in Stateflow indipendenti).

@@ -1,7 +1,7 @@
 # Relazione di Progetto — Embedded Digital Controllers (EDC)
 **Progetto:** Mini Rover ad Alta Affidabilità (`STEVAL-ROBKIT1`)  
 **Autori:** Team ConFiG *(inserire nomi e matricole)*  
-**Versione:** 0.1 (Bozza strutturale)
+**Versione:** 0.2 (Allineata a `docs/ICD_MiniRover_V5.md`)
 
 ---
 
@@ -56,7 +56,7 @@ $$\Delta s = \frac{\Delta s_R + \Delta s_L}{2}, \qquad \Delta \theta = \frac{\De
 $$x_{k+1} = x_k + \Delta s \cos\left(\theta_k + \frac{\Delta\theta}{2}\right), \quad y_{k+1} = y_k + \Delta s \sin\left(\theta_k + \frac{\Delta\theta}{2}\right), \quad \theta_{k+1} = \theta_k + \Delta\theta$$
 
 ### 4.3 Heading PID + Sensor Fusion (`MotionEC`)
-* Integrazione del magnetometro (`LIS2MDL` su `H7`) e giroscopio/accelerometro (`G0`) tramite libreria ST **`MotionEC`** per compensare il drift dell'orientamento $\theta$ durante la marcia rettilinea (`REQ-OBB-05`) e le rotazioni sul posto (`REQ-OBB-07`).
+* Integrazione locale su **`STM32H725`** del magnetometro (`LIS2MDL`, `I2C1`) e dell'IMU on-board (`LSM6DSV16BX`, `I2C1`) tramite libreria ST **`MotionEC`** a **`50 Hz`** (frequenza minima richiesta dalla libreria, dentro `T_H7_MEMS` @ `20 ms`) per compensare il drift dell'orientamento $\theta$ durante la marcia rettilinea (`REQ-OBB-05`) e le rotazioni sul posto (`REQ-OBB-07`). In diversità su `G4`, il mantenimento rotta usa `yaw_rate` (`0x314` da `G0`) + encoder, indipendente dal magnetometro di `H7`.
 
 `[TODO — M3 / M6: inserire guadagni Heading PID e confronto traiettoria con/senza compensazione drift]`
 
@@ -66,7 +66,9 @@ $$x_{k+1} = x_k + \Delta s \cos\left(\theta_k + \frac{\Delta\theta}{2}\right), \
 
 * **Profilo analitico (`REQ-OPZ-02`):**
   $$v(t) = \max\left(0,\; v_0 - a_{max} \cdot t\right)$$
-* **Scelta di $a_{max}$:** `[TODO — M2: quantificare a_max (es. 0.5–0.8 m/s²) per evitare slittamenti/picchi di corrente garantendo spazio d'arresto < 70 cm]`.
+* **Scelta dei limiti di decelerazione (valori provvisori ICD v5.0 §2, da confermare dopo M1/M2):**
+  * Frenata *smooth* ordinaria (`REQ-OPZ-02`, `REQ-OBB-10`): **`a_smooth = 0.40 m/s²`** (con `v_max_nom = 0.50 m/s` e `t_lat = 150 ms` → `d_stop ≈ 0.39 m`, arresto a ≥ 1.11 m da ostacolo rilevato a 150 cm).
+  * Frenata di emergenza (`REQ-OBB-11`): **`a_max = 0.80 m/s²`** (`d_stop ≈ 0.23 m` da 70 cm → arresto a ≥ 0.47 m).
 
 `[TODO — M2: inserire grafico profilo di velocità e corrente/PWM durante frenata smooth]`
 
@@ -74,13 +76,12 @@ $$x_{k+1} = x_k + \Delta s \cos\left(\theta_k + \frac{\Delta\theta}{2}\right), \
 
 ## 6. Percezione ToF `VL53L8CX` (8×8) a 3 Zone ed Evasione Ostacoli
 
-* **Partizionamento matrice 8×8 (su `STM32H725`):**
-  * **Left:** colonne `0..1`
-  * **Front:** colonne `2..5`
-  * **Right:** colonne `6..7`
+* **Partizionamento matrice 8×8 (su `STM32H725`, sensore inclinato a `21°`, max `15 Hz` su `SPI3`):**
+  * **Settori orizzontali (colonne):** **Left** `0..1` · **Front** `2..5` · **Right** `6..7`.
+  * **Separazione verticale (righe):** **righe orizzonte `0..3`** per rilevamento ostacoli ravvicinati; **righe suolo `4..7`** per Cliff Detection (evita falsi Cliff dovuti al tilt di 21°).
 * **FSM di evasione e Cliff Detection:**
-  * **Ostacolo ravvicinato (`< 15 cm`):** arresto immediato, breve inversione e scelta del percorso libero (*Left* vs *Right* in base alla distanza media maggiore).
-  * **Cliff Detection (`> 25 cm` sul settore inferiore/frontale rispetto al piano di marcia):** arresto immediato per dislivello/scalino.
+  * **Ostacolo ravvicinato (`< 15 cm` su righe `0..3`):** arresto immediato, breve inversione (`CMD_REVERSE_EVADE`) e scelta del percorso libero (*Left* vs *Right* in base alla distanza media maggiore).
+  * **Cliff Detection (`> 25 cm` su righe `4..7`):** arresto immediato per dislivello/scalino.
 
 `[TODO — M6: inserire diagramma FSM e risultati test con ostacolo e bordo tavolo]`
 
@@ -88,7 +89,7 @@ $$x_{k+1} = x_k + \Delta s \cos\left(\theta_k + \frac{\Delta\theta}{2}\right), \
 
 ## 7. Stima Inclinazione IMU (Pitch e Roll)
 
-* **Calcolo dall'accelerometro (`LSM6DSV16BX` / `LSM6DSR` su `G0`):**
+* **Calcolo dall'accelerometro (`LSM6DSR` su `G0` `I2C2` + ridondanza `LSM6DSV16BX` su `H7` `I2C1`):**
   $$\text{Roll} = \operatorname{atan2}(a_y, a_z), \qquad \text{Pitch} = \operatorname{atan2}\left(-a_x, \sqrt{a_y^2 + a_z^2}\right)$$
 * **Azioni di sicurezza:**
   * **Salita eccessiva (`Pitch > +20°`):** arresto d'emergenza immediato.
@@ -101,6 +102,6 @@ $$x_{k+1} = x_k + \Delta s \cos\left(\theta_k + \frac{\Delta\theta}{2}\right), \
 ## 8. Simulazioni, Codice Generato e Integrazione nei Task Real-Time
 
 * **Moduli C/C++ consegnati:** elenco file scritti manualmente vs auto-generati con **MATLAB Embedded Coder** (tutti marcati esplicitamente nell'intestazione).
-* **Guida all'integrazione in FreeRTOS (RTSA):** mappatura di ogni funzione `*_step()` nel rispettivo task (`T_G0_MotorPID` @ 10 ms, `T_G0_IMU` @ 20 ms, `T_H7_ToF_Mag` @ 50 ms, `T_H7_Supervisor` @ 20 ms).
+* **Guida all'integrazione in FreeRTOS (RTSA):** mappatura di ogni funzione `*_step()` nel rispettivo task (`T_G0_MotorPID` @ 10 ms, `T_G0_IMU` @ 20 ms, `T_H7_MEMS` @ 20 ms, `T_H7_ToF_Percep` @ 50 ms, `T_H7_Supervisor` @ 20 ms event-driven, `T_G4_Supervisor` @ 20 ms).
 
 `[TODO — M8: completare elenco file e risultati di validazione simulazione vs target]`

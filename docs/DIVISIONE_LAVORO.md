@@ -1,81 +1,73 @@
 # Divisione del Lavoro — Team ConFiG
 **Target consegna:** metà gennaio  
-**Strategia:** 3 banchi paralleli senza conflitti hardware + integrazione progressiva (**M1 → M8**).
+**Strategia:** 3 banchi paralleli senza conflitti hardware + integrazione progressiva (**M0 → M8**), allineata a [`ICD_MiniRover_V5.md`](./ICD_MiniRover_V5.md) e [`minirover.dbc`](./minirover.dbc).
 
 ---
 
 ## 1. I 3 Ruoli (Hardware, Cartelle, Responsabilità)
 
 ### Persona A — `[Nome]` · Motori `STM32G071` & Controllo (EDC)
-* **Hardware sul banco:** Base motori `STEVAL-ROBKIT1-2` (`STM32G071`, motori STSPIN, 2× encoder, IMU).
+* **Hardware sul banco:** Base motori `STEVAL-ROBKIT1-2` (`STM32G071`, driver `STSPIN240`, 2× encoder, IMU `LSM6DSR`).
 * **Cartelle Git:** `firmware/stm32g0_motors/`, `matlab_edc/`
 * **Branch Git:** `feat/g0-motors`
 * **Esame che guida:** **EDC** *(+ FreeRTOS su `G0` per RTSA)*
 
-### Persona B — `[Nome]` · Sensori `NUCLEO-G4` & Rete `ESP32` / CAN
-* **Hardware sul banco:** `NUCLEO-G474RE` + `ESP32` + 2× `WCMCU-2551` + 3× `HC-SR04` + Joystick.
+### Persona B — `[Nome]` · Sensori `NUCLEO-G4`, Rete `ESP32-S3` / CAN & BLE 8BitDo
+* **Hardware sul banco:** `NUCLEO-G474RE` + `ESP32-S3-N16R8` + 2× `WCMCU-2551` + 3× `HC-SR04` + Gamepad **8BitDo BLE**.
 * **Cartelle Git:** `firmware/stm32g4_supervisor/`, `firmware/esp32_gateway/`
 * **Branch Git:** `feat/g4-can-esp32`
-* **Esame che guida:** **Rete/HW/Fritzing/Manuali AES** + **Supervisore `G4` in C manuale** *(diversità!)*
+* **Esame che guida:** **Rete/HW/Fritzing/Manuali AES** + **`G4_Supervisor` in MATLAB/Stateflow** *(modello indipendente in diversità rispetto ad `H7`)*
 
-### Persona C — `[Nome]` · Protocollo `common/`, `STM32H7` & RTSA / Stateflow
-* **Hardware sul banco:** Scheda `STEVAL-ROBKIT1-1` (`STM32H725`: ToF `VL53L8CX`, Mag `LIS2MDL`, SD) + `HW-184` (`MCP2515` + `TJA1050`).
-* **Cartelle Git:** `firmware/common/`, `firmware/stm32h7_supervisor/`
+### Persona C — `[Nome]` · Protocollo `common/`, `STM32H7` & RTSA / Stateflow `H7`
+* **Hardware sul banco:** Scheda `STEVAL-ROBKIT1-1` (`STM32H725`: ToF `VL53L8CX`, Mag `LIS2MDL`, IMU `LSM6DSV16BX`, `VBAT`) + `HW-184` (`MCP2515` + `TJA1050`).
+* **Cartelle Git:** `firmware/common/`, `firmware/stm32h7_supervisor/`, `tests/unit_protocol/`, `tools/`
 * **Branch Git:** `feat/h7-common`
-* **Esame che guida:** **RTSA** *(analisi schedulabilità + Trace)* + **UML / Stateflow `H7`** *(AES)*
+* **Esame che guida:** **RTSA** *(analisi schedulabilità + Trace)* + **UML / `H7_Supervisor` Stateflow** *(AES)*
 
 > **Perché questa divisione funziona:**
-> 1. Nessuno aspetta l'hardware di un altro: `G0`, `G4+ESP32` e `H7/PC` procedono in parallelo.
-> 2. Avere **Persona C** su `H7` (Stateflow/Embedded Coder) e **Persona B** su `G4` (C scritto a mano) realizza automaticamente la **diversità di progetto di livello 2** (`REQ-OBB-15`).
+> 1. Nessuno aspetta l'hardware di un altro: `G0`, `G4+ESP32-S3` e `H7` procedono in parallelo.
+> 2. Avere **Persona C** autrice del modello Stateflow `H7_Supervisor` e **Persona B** autrice del modello Stateflow indipendente `G4_Supervisor` (su MCU, controller CAN e IMU differenti) realizza la **diversità di progetto di livello 2** (`REQ-OBB-15`, `ICD_MiniRover_V5.md` §6.1).
 
 ---
 
-## 2. Obiettivi di QUESTA SETTIMANA (7 – 13 Dicembre)
+## 2. Stato Corrente e Prossimi Obiettivi (Snapshot 17 Dicembre)
 
 ### Persona A (`G0` + EDC)
 - [ ] **M1a:** Verificare entrambi gli encoder a mano in Live Expressions (`TIM2->CNT`, `TIM3->CNT` ≈ `1060` tick/giro) e far girare i 2 motori a vuoto.
 - [ ] **M1b:** Registrare il CSV della risposta al gradino open-loop (`PWM` fisso, velocità **grezza** ogni `10 ms`, a vuoto e a terra) e identificare $G(s) = K/(\tau s + 1)$ in MATLAB.
-- [ ] **M2:** Progettare il PID discreto (`Ts = 10 ms`, Clamping Anti-Windup) + modello uniciclo + rampa smooth, e portarli dentro **FreeRTOS** su `G0`.
+- [ ] **M2:** Progettare il PID discreto (`Ts = 10 ms`, Clamping Anti-Windup) + modello uniciclo + rampa smooth (`a_smooth = 0.40 m/s²`), e portarli dentro **FreeRTOS** su `G0`.
+- [ ] **M3:** Integrare `LSM6DSR` (`I2C2`), Pitch/Roll (`±20°`), odometria Midpoint e `firmware/common/uart_bridge.c` su `USART2` (`0x30C`, `0x314`, `0x31C`, watchdog `120 ms`).
 - [ ] Aggiornare `docs/official/Relazione_EDC.md` (§2, §3, §5).
 
-### Persona B (`G4` + `ESP32` + Rete)
-- [ ] Su `NUCLEO-G474RE`: leggere **sensore temperatura interno** (`ADC1`, segnare `T_idle` a riposo) e i **3× `HC-SR04`** uno alla volta ogni `30 ms` (TDM anti-crosstalk).
-- [ ] Accendere il **CAN Bus (`250 kbps`, Classic CAN 2.0A)** tra `G4` (`FDCAN1`) ed `ESP32` (`TWAI`) usando i 2 `WCMCU-2551` e verificare **60 Ω** tra `CANH` e `CANL` a schede spente.
-- [ ] Impostare la **UART (`115200 bps`)** sull'`ESP32` pronta per parlare con `G0`.
-- [ ] Collegare **Joystick** (Opzione A proporzionale) + pulsante **E-Stop** su `G4` e creare la base FreeRTOS su `G4`.
+### Persona B (`G4` + `ESP32-S3` + Rete / BLE)
+- [x] Su `NUCLEO-G474RE`: letti **sensore temperatura interno** (`ADC1`, `0x50A`) e **3× `HC-SR04` TDM** (`TIM1` Input Capture, `30 ms`/ping, `0x412`) dentro FreeRTOS (`T_G4_Temp_Health`, `T_G4_CAN_Rx`, `T_G4_Emergency`, `T_G4_Sonar_TDM`).
+- [x] Acceso **CAN Bus (`250 kbps`, Classic CAN 2.0A, SP `75%`)** tra `G4` (`FDCAN1` `PA11/PA12`) ed `ESP32-S3` (`TWAI` `GPIO4/5`) con 2× `WCMCU-2551` e **60 Ω** di terminazione.
+- [x] Implementato gateway `ESP32-S3` (`T_ESP_CAN2UART`, `T_ESP_UART2CAN`, `T_ESP_Diag` `0x513`, `UART2` `115200 bps` su `GPIO17/16` con `uart_bridge.c`, failover `60 ms` / `0x00B` a `120 ms`).
+- [ ] **M5:** Aggiungere **Host BLE HID** su Core 0 di `ESP32-S3` per controller **8BitDo** (`T_ESP_BT_Joy` → `0x40B CAN_ESP32_JOYSTICK`, deadzone ±5%, `BTN1` immediato, `bt_joy_connected` in `0x513`) e ricezione `0x40B` su `G4`.
+- [ ] **M7:** Modellare **`G4_Supervisor` in MATLAB/Stateflow** (generazione Embedded Coder) e integrarlo in `T_G4_Supervisor` (`20 ms`, `0x10A` / `0x20A`).
 
 ### Persona C (`common/` + `H7` + RTSA)
-- [x] Scrivere in `firmware/common/` gli header/sorgenti condivisi (`rover_protocol.h`, `minirover.c/.h`, `rover_crc8.c/.h`, `uart_bridge.c/.h`) basati su `docs/ICD_MiniRover_V5.md` e `docs/minirover.dbc`.
-- [ ] Analizzare `reference_st/STSW-ROBKIT1-V2.1.0/STSW-ROBKIT1-1` (`Robkit_Control` su `H7`): verificare driver ToF `VL53L8CX`, Mag `LIS2MDL`, `MotionEC` e pin **SPI liberi** per `HW-184` (quarzo **8 MHz**, 250 kbps).
-- [ ] Scrivere il modulo C puro **ToF 8×8 a 3 zone + Cliff 25 cm** (EDC §6).
-- [ ] Avviare la bozza **Stateflow** (`INIT / NORMAL / DEGRADED / ESTOP`) e lo script di schedulabilità **RTSA**.
+- [x] Unificato `firmware/common/` su `main` (`rover_protocol.h`, `minirover.c/.h` da `minirover.dbc` V5.0, `rover_crc8.c/.h`, `uart_bridge.c/.h`), aggiunti `tests/unit_protocol/`, `Doxyfile` e `tools/export_deliverables.py`.
+- [ ] **H7 Bring-up + CAN:** creare progetto `firmware/stm32h7_supervisor/` partendo da `reference_st/STSW-ROBKIT1-1/Projects/Robkit_Control`, isolare `J1` (`UART4` off, `PE15` High-Z), riconfigurare **`SPI5`** (8-bit, `/32` ≈ `4.3 MHz`, `NSSPMode = DISABLE`), scrivere driver **`MCP2515`** (`HW-184`, quarzo `8 MHz`, `CNF1=0x00, CNF2=0xAC, CNF3=0x03`, EXTI libera `PE3`/`PE10`/`PB1`) e validare ping-pong CAN con `G4`/`ESP32-S3` (`0x519` ↔ `0x50A`/`0x513`/`0x412`).
+- [ ] **M6 (`H7`):** integrare task FreeRTOS (`T_H7_MEMS` 20 ms `LIS2MDL + LSM6DSV16BX + MotionEC` → `0x311`; `T_H7_ToF_Percep` 50 ms `VL53L8CX` 8×8 3 zone + Cliff 25 cm → `0x419`; `T_H7_Health` 100 ms `VBAT` → `0x519`).
+- [ ] **M7–M8:** modellare **`H7_Supervisor` in MATLAB/Stateflow** (Embedded Coder), script **RTA / schedulabilità** e misure WCET/Trace (`RTSA_STUB_MODE`).
 
 ---
 
-## 3. Checkpoint di Sincronizzazione
-
-* **Mercoledì 9 Dicembre (15 min):**
-  * **A** ha il CSV del gradino motori; **B** fa ping-pong CAN `G4 ↔ ESP32`; **C** ha pushato `firmware/common/` su `main`.
-* **Lunedì 14 Dicembre (1 ora al banco — Integrazione M4 + M5):**
-  * Si collegano i 2 fili UART `ESP32 ↔ G0`: **il rover si guida fisicamente col joystick via CAN!**
-
----
-
-## 4. Orizzonte fino a Metà Gennaio
+## 3. Orizzonte fino a Metà Gennaio
 
 | Periodo | Traguardo del Team |
 | :--- | :--- |
-| **14 – 20 Dic** | **M3 + M4 + M5:** Rover guidabile col joystick + IMU Pitch/Roll (`±20°`) e odometria su `G0` + prime misure WCET per **RTSA**. |
-| **21 – 23 Dic** | **M6:** 3× Sonar su `G4` (stop `< 70 cm` + ostacolo in movimento `1.5–3 m`) + `H7` sul CAN con ToF/Mag + **Chiusura EDC**. |
-| **24 – 31 Dic** *(da casa)* | **Modelli & Doc:** chiusura **Relazione RTSA**, **Relazione EDC**, UML + Stateflow `H7` (C), supervisore `G4` in C manuale (B), bozza 3 manuali. |
-| **1 – 8 Gen** | **M7:** Integrazione consenso `H7–G4`, test dei **9 guasti (FDIR)**, Modalità Degradata (`50% v_max`), SD logging. |
-| **9 – 15 Gen** | **M8:** Trace finali **RTSA** (`#define RTSA_STUB_MODE`), Fritzing, Doxygen + GPLv2, chiusura **Relazione AES**, video dimostrativo. |
+| **17 – 22 Dic** | **H7 sul CAN + M1–M5:** `H7` (`SPI5 + MCP2515`) live sul bus CAN con `G4` ed `ESP32-S3`; 8BitDo BLE (`0x40B`) su `ESP32-S3`; motori/PID/IMU/UART2 su `G0` → **rover guidabile via CAN**. |
+| **23 – 31 Dic** *(da casa)* | **M6 + Modelli & Doc:** ToF/Mag/`MotionEC` su `H7`; chiusura **Relazione EDC**, bozza avanzata **Relazione RTSA**, UML + `H7_Supervisor` Stateflow (C) e `G4_Supervisor` Stateflow (B), bozza 3 manuali. |
+| **1 – 8 Gen** | **M7:** Integrazione consenso `H7–G4`, test dei **9 guasti (FDIR)**, Modalità Degradata (`50%`/`30%`), logging. |
+| **9 – 15 Gen** | **M8:** Trace finali **RTSA** (`#define RTSA_STUB_MODE`), Fritzing, Doxygen + GPLv2, export 3 pacchetti (`export_deliverables.py`), chiusura 3 relazioni e video dimostrativo. |
 
 ---
 
-## 5. Promemoria Tecnici Obbligatori (Zero danni!)
+## 4. Promemoria Tecnici Obbligatori (Zero danni!)
 
-1. **5 V → 3.3 V su `ESP32`:** l'ESP32 **NON è 5V-tolerant** → mettere partitore **`1 kΩ + 2 kΩ`** (o level shifter) tra `WCMCU-2551 RXD` e `ESP32 GPIO`.
-2. **Quarzo `8.000 MHz` su `HW-184` (`H7`):** configurare `MCP2515` per **8 MHz** (non 16 MHz!) a `250 kbps` e verificare pin `FT` / level shifter su `MISO` e `INT`.
-3. **Un solo riferimento per tutti:** `docs/ICD_MiniRover_V5.md` (frame CAN/UART, soglie, Task Set). Non modificare file dentro `reference_st/`.
+1. **5 V → 3.3 V su `ESP32-S3`:** l'`ESP32-S3` **NON è 5V-tolerant** → partitore **`1 kΩ + 2 kΩ`** tra `WCMCU-2551 RXD` e **`GPIO5`** (`TWAI_RX`).
+2. **Quarzo `8.000 MHz` su `HW-184` (`H7`):** configurare `MCP2515` per **8 MHz** (`CNF1=0x00, CNF2=0xAC, CNF3=0x03`, 250 kbps, SP 75%), `SPI5` a **8-bit / ~4.3 MHz**, level shifter/partitore su `MISO` (`PJ11`) e `INT`, e isolare `J1` (`UART4` off, `PE15` High-Z).
+3. **Un solo riferimento per tutti:** [`docs/ICD_MiniRover_V5.md`](./ICD_MiniRover_V5.md) + [`docs/minirover.dbc`](./minirover.dbc). Non modificare mai file dentro `reference_st/`.
 4. **Header GPLv2 + Doxygen:** usare `docs/template_header.h` all'inizio di ogni nuovo file `.c`/`.h`.
