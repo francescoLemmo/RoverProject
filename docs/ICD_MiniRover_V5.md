@@ -95,7 +95,7 @@ Questi valori vanno riportati identici nelle tre relazioni. Le voci **(P)** sono
 | `REQ-OBB-10` | Ostacolo FERMO frontale | Frenata *smooth* fino a **Motori Fermi** quando `sonar_front < d_brake_front = 150 cm` in avanzamento | Vedi verifica §2.1: arresto a ≥ 1.11 m dall'ostacolo, fuori dalla fascia `< 75 cm`. |
 | `REQ-OBB-11` | Ostacolo IMPROVVISO `< 70 cm` | In `NORMAL`: **`CMD_BRAKE_EMERGENCY`**; a rover fermo, **rotazione sul posto `±60°`** verso un lato libero (sonar laterale `≥ 100 cm`), scelto pseudo-casualmente se entrambi liberi; nessun lato libero ⇒ resta fermo. Trigger sul **fronte** (`≥ 70 → < 70 cm`), inibito durante la rotazione di svincolo. | È una **manovra del supervisore, NON un frame `ESTOP`**: un latch impedirebbe la rotazione richiesta dal requisito. |
 | `REQ-OBB-12` | Partenza da fermo | Inibisce `v_ref > 0` se `sonar_front < 150 cm` (rilascio a `> 160 cm`) oppure `tof_front < 25 cm`; rotazione sul posto e retromarcia restano consentite | Stessa soglia di `REQ-OBB-10`: nessuna zona in cui il rover riparte per frenare subito. |
-| `REQ-OBB-14` | Ostacolo IN MOVIMENTO (`1.5–3.0 m`) | Finestra **`180 ms ≤ Δt ≤ 3000 ms`** fra il primo rilevamento di due sonar diversi. Sterzata **dopo** il 2° sonar: `L→F`, `L→R` ⇒ **Sinistra**; `R→F`, `R→L` ⇒ **Destra**; `F→R` ⇒ **Sinistra**; `F→L` ⇒ **Destra**; mantenuta finché 1° sonar e frontale sono `> 3.0 m` (max `1.5 s`). **Override:** qualsiasi sonar `< 75 cm` ⇒ arresto immediato. Solo in `NORMAL`. | Vedi §2.2. |
+| `REQ-OBB-14` | Ostacolo IN MOVIMENTO (`1.5–3.0 m`) | Finestra **`180 ms ≤ Δt ≤ 3000 ms`** fra il primo rilevamento di due sonar diversi (con isteresi `±10 cm` sui bordi di banda). Sterzata **dopo** il 2° sonar: `L→F`, `L→R` ⇒ **Sinistra**; `R→F`, `R→L` ⇒ **Destra**; `F→R` ⇒ **Sinistra**; `F→L` ⇒ **Destra**; mantenuta finché **1° sonar, 2° sonar e frontale** sono tutti `> 3.0 m` (max `1.5 s`). **Override:** qualsiasi sonar `< 75 cm` ⇒ arresto immediato. Solo in `NORMAL`. | Vedi §2.2. |
 | `REQ-OBB-17` | Modalità Degradata | **`v_max_deg = 50% · v_max_nom`**, `w_max_deg = 50% · w_max_nom`; arresto completo se un sonar qualsiasi `< 100 cm` (frontale: `< 150 cm`); niente evitamento dinamico né rotazione di svincolo | Dimezzare `v` riduce del **75%** la componente cinetica `v²/2a` dello spazio d'arresto, compensando la perdita di ridondanza. |
 | `REQ-OBB-18`, Sez. 4.9 | Soglie Termiche (`G4`) | **Warning:** `T ≥ 50 °C` (rientro a `< 47 °C`) ⇒ Degradata · **Critico:** `T ≥ 60 °C` continui per **`3.0 s`** ⇒ Safe Stop | Calibrate su `T_idle ≈ 25–29 °C` misurata sulla `NUCLEO-G474RE`; lontane dagli 85 °C e riproducibili in laboratorio. `3.0 s` filtra il rumore ADC. |
 | `REQ-OBB-18` | Soglie Batteria (`H7`) **(P)** | **Low:** `V_bat < 6.6 V` continui per `2.0 s` (rientro a `> 6.9 V`) ⇒ Degradata · **Critico:** `V_bat < 6.0 V` ⇒ Safe Stop | Valori per pacco 6×AA NiMH; da adattare al pacco reale. |
@@ -168,24 +168,24 @@ Lo Stato Globale è replicato localmente su `H7` e `G4`; ogni partizione ricevut
 
 ### 4.1 Tabella Master dei 16 Frame
 
-| Prio | Hex | Dec (`BO_`) | Nome | DLC | Tx | Rx | Periodo |
-| :-: | :---: | :---: | :--- | :-: | :---: | :--- | :---: |
-| **0** | `0x009` | `9` | `CAN_H7_ESTOP` | 4 | `H7` | `G4,ESP32` | Evento + **`20 ms`** finché attivo |
-| **0** | `0x00A` | `10` | `CAN_G4_ESTOP` | 4 | `G4` | `H7,ESP32` | Evento + **`20 ms`** finché attivo |
-| **1** | `0x109` | `265` | `CAN_H7_CONSENSUS` | 8 | `H7` | `G4` | `20 ms` |
-| **1** | `0x10A` | `266` | `CAN_G4_CONSENSUS` | 8 | `G4` | `H7` | `20 ms` |
-| **2** | `0x209` | `521` | `CAN_H7_ACTUATION_CMD` | 8 | `H7` | `ESP32,G4` | `20 ms` |
-| **2** | `0x20A` | `522` | `CAN_G4_ACTUATION_CMD` | 8 | `G4` | `ESP32,H7` | `20 ms` *(solo se `G4` master)* |
-| **3** | `0x30C` | `780` | `CAN_G0_ODOM` | 8 | `ESP32` | `H7,G4` | `20 ms` |
-| **3** | `0x311` | `785` | `CAN_H7_IMU` | 8 | `H7` | `G4` | `40 ms` |
-| **3** | `0x314` | `788` | `CAN_G0_IMU` | 8 | `ESP32` | `H7,G4` | `40 ms` |
-| **3** | `0x31C` | `796` | `CAN_G0_POSE` | 8 | `ESP32` | `H7,G4` | `40 ms` |
-| **4** | **`0x40B`** | **`1035`** | **`CAN_ESP32_JOYSTICK`** | **7** | **`ESP32`** | **`H7,G4`** | **`20 ms`** *(+ immediato su fronte `BTN1`)* |
-| **4** | `0x412` | `1042` | `CAN_G4_SONARS` | 8 | `G4` | `H7` | `30 ms` *(1 ping TDM)* |
-| **4** | `0x419` | `1049` | `CAN_H7_PERCEPTION` | 8 | `H7` | `G4` | `50 ms` |
-| **5** | `0x50A` | `1290` | `CAN_G4_DIAG` | 6 | `G4` | `H7` | `200 ms` |
-| **5** | `0x513` | `1299` | `CAN_ESP32_DIAG` | 6 | `ESP32` | `H7,G4` | `200 ms` |
-| **5** | `0x519` | `1305` | `CAN_H7_DIAG` | 6 | `H7` | `G4` | `200 ms` |
+| Prio  |     Hex     | Dec (`BO_`) | Nome                     |  DLC  |     Tx      | Rx          |                   Periodo                    |
+| :---: | :---------: | :---------: | :----------------------- | :---: | :---------: | :---------- | :------------------------------------------: |
+| **0** |   `0x009`   |     `9`     | `CAN_H7_ESTOP`           |   4   |    `H7`     | `G4,ESP32`  |      Evento + **`20 ms`** finché attivo      |
+| **0** |   `0x00A`   |    `10`     | `CAN_G4_ESTOP`           |   4   |    `G4`     | `H7,ESP32`  |      Evento + **`20 ms`** finché attivo      |
+| **1** |   `0x109`   |    `265`    | `CAN_H7_CONSENSUS`       |   8   |    `H7`     | `G4`        |                   `20 ms`                    |
+| **1** |   `0x10A`   |    `266`    | `CAN_G4_CONSENSUS`       |   8   |    `G4`     | `H7`        |                   `20 ms`                    |
+| **2** |   `0x209`   |    `521`    | `CAN_H7_ACTUATION_CMD`   |   8   |    `H7`     | `ESP32,G4`  |                   `20 ms`                    |
+| **2** |   `0x20A`   |    `522`    | `CAN_G4_ACTUATION_CMD`   |   8   |    `G4`     | `ESP32,H7`  |       `20 ms` *(solo se `G4` master)*        |
+| **3** |   `0x30C`   |    `780`    | `CAN_G0_ODOM`            |   8   |   `ESP32`   | `H7,G4`     |                   `20 ms`                    |
+| **3** |   `0x311`   |    `785`    | `CAN_H7_IMU`             |   8   |    `H7`     | `G4`        |                   `40 ms`                    |
+| **3** |   `0x314`   |    `788`    | `CAN_G0_IMU`             |   8   |   `ESP32`   | `H7,G4`     |                   `40 ms`                    |
+| **3** |   `0x31C`   |    `796`    | `CAN_G0_POSE`            |   8   |   `ESP32`   | `H7,G4`     |                   `40 ms`                    |
+| **4** | **`0x40B`** | **`1035`**  | **`CAN_ESP32_JOYSTICK`** | **7** | **`ESP32`** | **`H7,G4`** | **`20 ms`** *(+ immediato su fronte `BTN1`)* |
+| **4** |   `0x412`   |   `1042`    | `CAN_G4_SONARS`          |   8   |    `G4`     | `H7`        |            `30 ms` *(1 ping TDM)*            |
+| **4** |   `0x419`   |   `1049`    | `CAN_H7_PERCEPTION`      |   8   |    `H7`     | `G4`        |                   `50 ms`                    |
+| **5** |   `0x50A`   |   `1290`    | `CAN_G4_DIAG`            |   6   |    `G4`     | `H7`        |                   `200 ms`                   |
+| **5** |   `0x513`   |   `1299`    | `CAN_ESP32_DIAG`         |   6   |   `ESP32`   | `H7,G4`     |                   `200 ms`                   |
+| **5** |   `0x519`   |   `1305`    | `CAN_H7_DIAG`            |   6   |    `H7`     | `G4`        |                   `200 ms`                   |
 
 ### 4.2 Rilevazione Errori e Timeout (`REQ-OBB-16`)
 
