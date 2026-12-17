@@ -1,7 +1,7 @@
 /**
  * @file    rover_crc8.c
  * @brief   Implementation of CRC-8 (poly 0x07) for CAN and UART frames (ICD v3.0).
- * @author  Team MiniRover (RTSA / EDC / AES)
+ * @author  Team ConFiG
  * @date    2026-12-11
  *
  * @note    Manually written module (not auto-generated).

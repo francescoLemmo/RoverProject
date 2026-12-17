@@ -1,6 +1,6 @@
 # Relazione di Progetto — Embedded Digital Controllers (EDC)
 **Progetto:** Mini Rover ad Alta Affidabilità (`STEVAL-ROBKIT1`)  
-**Autori:** Team MiniRover *(inserire nomi e matricole)*  
+**Autori:** Team ConFiG *(inserire nomi e matricole)*  
 **Versione:** 0.1 (Bozza strutturale)
 
 ---

@@ -1,4 +1,4 @@
-# Doxyfile for Mini Rover High-Reliability Control & Supervision (RTSA / EDC / AES)
+# Doxyfile for Mini Rover High-Reliability Control & Supervision
 
 PROJECT_NAME           = "Mini Rover ad Alta Affidabilita"
 PROJECT_NUMBER         = "5.0"

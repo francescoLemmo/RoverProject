@@ -1,4 +1,4 @@
-# Divisione del Lavoro — Team Mini Rover (RTSA / EDC / AES)
+# Divisione del Lavoro — Team ConFiG
 **Target consegna:** metà gennaio  
 **Strategia:** 3 banchi paralleli senza conflitti hardware + integrazione progressiva (**M1 → M8**).
 

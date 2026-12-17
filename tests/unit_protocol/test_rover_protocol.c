@@ -2,7 +2,7 @@
  * @file    test_rover_protocol.c
  * @brief   Host unit tests for firmware/common ICD v5.0 CAN (cantools),
  *          end-to-end CRC-8, sequence counter, and 14-byte UART bridge modules.
- * @author  Team MiniRover (RTSA / EDC / AES)
+ * @author  Team ConFiG
  * @date    2026-12-17
  *
  * @note    Manually written host test suite (not auto-generated).

@@ -1,4 +1,4 @@
-# Mini Rover ad Alta Affidabilità (RTSA / EDC / AES)
+# Mini Rover ad Alta Affidabilità
 
 Repository unico di sviluppo incrementale (Milestone **M1 → M8**) basato su **STMicroelectronics STEVAL-ROBKIT1** (`STM32H725` + `STM32G071`), `NUCLEO-G474RE` ed `ESP32-S3-N16R8`, allineato a **[docs/ICD_MiniRover_V5.md](docs/ICD_MiniRover_V5.md)** e **[docs/minirover.dbc](docs/minirover.dbc)**.
 
@@ -18,7 +18,7 @@ RoverProject/
 ├── tests/
 │   └── unit_protocol/      # Unit test host per protocollo V5.0, CRC-8 end-to-end e framing UART 14 B
 ├── tools/
-│   └── export_deliverables.py # Generazione dei 3 pacchetti separati d'esame (RTSA / EDC / AES)
+│   └── export_deliverables.py # Generazione dei 3 pacchetti separati d'esame
 └── Doxyfile                # Configurazione Doxygen (esclude Drivers/, Middlewares/, reference_st/)
 ```
 

@@ -16,7 +16,7 @@
  *                                          -> 4095 (NO_ECHO),      valid = 1
  *          - Valid echo within 1..400 cm   -> dist_cm,             valid = 1
  *
- * @author  Team MiniRover (RTSA / EDC / AES)
+ * @author  Team ConFiG
  * @date    2026-12-16
  *
  * @note    Manually written module (not auto-generated).

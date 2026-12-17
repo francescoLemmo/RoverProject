@@ -1,7 +1,7 @@
 /**
  * @file    nome_file.h
  * @brief   Breve descrizione del modulo.
- * @author  Team MiniRover (RTSA / EDC / AES)
+ * @author  Team ConFiG
  * @date    2026-12-04
  *
  * @note    Indicare qui se il file e' scritto manualmente o auto-generato

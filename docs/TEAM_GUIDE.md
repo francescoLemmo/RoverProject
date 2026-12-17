@@ -1,4 +1,4 @@
-# Guida Operativa del Team — Mini Rover (RTSA / EDC / AES)
+# Guida Operativa del Team — Mini Rover
 
 Questo documento è la **mappa condivisa** per tutti e 3 i membri del team. L'obiettivo è lavorare in modo incrementale (**far funzionare il rover un pezzo alla volta**) usando **un unico repository**, così da coprire contemporaneamente **RTSA**, **EDC** e **AES** senza rifare il lavoro due volte.
 

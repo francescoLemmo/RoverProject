@@ -4,7 +4,7 @@
  *          Wraps the cantools-generated CAN database (minirover.h) and
  *          end-to-end CRC-8/sequence helpers (rover_crc8.h) with frozen
  *          bus-level timing, consensus, and safety threshold constants.
- * @author  Team MiniRover (RTSA / EDC / AES)
+ * @author  Team ConFiG
  * @date    2026-12-17
  *
  * @note    Manually written module (not auto-generated).

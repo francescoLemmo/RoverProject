@@ -2,7 +2,7 @@
  * @file    uart_bridge.h
  * @brief   ICD v3.0 section 5 UART framing encoder and byte-oriented FSM parser
  *          for the ESP32 <-> STM32G071 bridge (max 14 bytes, end-to-end payload).
- * @author  Team MiniRover (RTSA / EDC / AES)
+ * @author  Team ConFiG
  * @date    2026-12-14
  *
  * @note    Manually written module (not auto-generated).

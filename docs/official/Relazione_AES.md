@@ -1,6 +1,6 @@
 # Relazione di Progetto — Advanced Embedded Systems (AES)
 **Progetto:** Mini Rover ad Alta Affidabilità — System-of-Systems (`STEVAL-ROBKIT1` + `NUCLEO-G474RE` + `ESP32`)  
-**Autori:** Team MiniRover *(inserire nomi e matricole)*  
+**Autori:** Team ConFiG *(inserire nomi e matricole)*  
 **Versione:** 0.1 (Bozza strutturale)
 
 ---

@@ -4,7 +4,7 @@
 Aligned with ICD v5.0 and Traccia §5 (separate source/doc packages generated
 from the unified development repository without build artifacts or vendor SDKs).
 
-Copyright (C) 2026 Team MiniRover (RTSA / EDC / AES)
+Copyright (C) 2026 Team ConFiG
 SPDX-License-Identifier: GPL-2.0-or-later
 """
 

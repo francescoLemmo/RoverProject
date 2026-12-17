@@ -2,7 +2,7 @@
  * @file    rover_crc8.h
  * @brief   End-to-end CRC-8 (poly 0x07) and cyclic sequence-counter helpers
  *          for the Mini Rover CAN 2.0A and UART protocols (ICD v3.0).
- * @author  Team MiniRover (RTSA / EDC / AES)
+ * @author  Team ConFiG
  * @date    2026-12-11
  *
  * @note    Manually written module (not auto-generated).
