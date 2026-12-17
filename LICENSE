@@ -1,5 +1,43 @@
-GNU GENERAL PUBLIC LICENSE
-Version 2, June 1991
+Mini Rover High-Reliability Control & Supervision Project — Licensing Notice
+=============================================================================
 
-This project is licensed under the GNU General Public License v2.0 or later (GPL-2.0-or-later).
-See https://www.gnu.org/licenses/old-licenses/gpl-2.0.txt for the full license text.
+1. Team-Authored and Project-Generated Code (GPLv2 or later)
+------------------------------------------------------------
+All original source files, headers, models, scripts, tests, and documentation
+created by the project team under:
+
+  - firmware/common/ (except cantools-generated minirover.c/.h, MIT-licensed)
+  - firmware/stm32h7_supervisor/
+  - firmware/stm32g4_supervisor/
+  - firmware/stm32g0_motors/
+  - firmware/esp32_gateway/
+  - matlab_edc/
+  - tests/
+  - tools/
+  - docs/
+
+are licensed under the GNU General Public License, version 2 or (at your
+option) any later version (SPDX-License-Identifier: GPL-2.0-or-later).
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+GNU General Public License for more details:
+  https://www.gnu.org/licenses/old-licenses/gpl-2.0.html
+
+2. Vendor & Third-Party Software Components
+-------------------------------------------
+Pre-existing STMicroelectronics and third-party components under:
+
+  - firmware/*/Drivers/
+  - firmware/*/Middlewares/
+  - reference_st/ (local read-only STSW-ROBKIT1 SDK, excluded from Git)
+
+remain governed exclusively by their original copyright notices and license
+agreements (including BSD-3-Clause for HAL/CMSIS drivers, MIT/Apache-2.0 for
+open-source middleware such as FreeRTOS and cantools output, and the
+STMicroelectronics Software License Agreement SLA0095 for proprietary ST
+middleware such as MotionEC/MotionMC).
+
+Do NOT alter or replace vendor license headers inside Drivers/, Middlewares/,
+or reference_st/.

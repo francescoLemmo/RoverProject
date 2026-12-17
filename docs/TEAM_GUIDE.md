@@ -8,7 +8,7 @@ Questo documento è la **mappa condivisa** per tutti e 3 i membri del team. L'ob
 
 1. **Cartella di lavoro:** tenere il progetto in un percorso corto **senza spazi né accenti** (es. `C:\RoverProject`) per evitare errori di STM32CubeIDE / GCC su Windows.
 2. **`reference_st/` è in SOLA LETTURA:** contiene il firmware ufficiale ST (`STSW-ROBKIT1-V2.1.0`). Non modificarlo e non fare *Generate Code* lì dentro: tutte le nostre modifiche vanno in `firmware/`.
-3. **Documento tecnico unico di riferimento:** tutte le scelte (periodi, frame CAN/UART, soglie, Task Set) vivono in [`ICD_MiniRover.md`](./ICD_MiniRover.md). Prima di cambiare un ID CAN, un periodo o una soglia, si aggiorna l'ICD e si avvisa il team.
+3. **Documento tecnico unico di riferimento:** tutte le scelte (periodi, frame CAN/UART, soglie, Task Set) vivono in [`ICD_MiniRover_V5.md`](./ICD_MiniRover_V5.md). Prima di cambiare un ID CAN, un periodo o una soglia, si aggiorna l'ICD e si avvisa il team.
 4. **Doxygen + GPLv2 dal giorno 1:** ogni nuovo file `.c`/`.h` parte copiando l'intestazione in [`template_header.h`](./template_header.h) (indicare sempre se il file è scritto a mano o auto-generato da CubeMX / Embedded Coder).
 5. **Un solo codice per RTSA e AES (`#ifdef RTSA_STUB_MODE`):** dentro i task FreeRTOS chiamiamo le funzioni reali di controllo/Stateflow, ma racchiuse in `#ifdef RTSA_STUB_MODE` per poter compilare istantaneamente la versione a stub temporizzati richiesta da RTSA.
 

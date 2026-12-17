@@ -35,9 +35,13 @@ __pycache__/
 slprj/
 *.autosave
 
-# Doxygen output
+# Doxygen & Deliverable staging outputs
 docs/html/
 docs/latex/
+docs/doxygen/
+dist_deliverables/
+tests/unit_protocol/test_rover_protocol
+tests/unit_protocol/test_rover_protocol.exe
 
 # OS / Editor
 .DS_Store

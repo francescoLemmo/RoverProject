@@ -45,7 +45,7 @@
 - [ ] Collegare **Joystick** (Opzione A proporzionale) + pulsante **E-Stop** su `G4` e creare la base FreeRTOS su `G4`.
 
 ### Persona C (`common/` + `H7` + RTSA)
-- [ ] Scrivere in `firmware/common/` gli header/sorgenti condivisi (`rover_protocol.h/.c` + `crc8.h/.c`) basati su `docs/ICD_MiniRover.md` e pusharli subito su `main` per sbloccare A e B.
+- [x] Scrivere in `firmware/common/` gli header/sorgenti condivisi (`rover_protocol.h`, `minirover.c/.h`, `rover_crc8.c/.h`, `uart_bridge.c/.h`) basati su `docs/ICD_MiniRover_V5.md` e `docs/minirover.dbc`.
 - [ ] Analizzare `reference_st/STSW-ROBKIT1-V2.1.0/STSW-ROBKIT1-1` (`Robkit_Control` su `H7`): verificare driver ToF `VL53L8CX`, Mag `LIS2MDL`, `MotionEC` e pin **SPI liberi** per `HW-184` (quarzo **8 MHz**, 250 kbps).
 - [ ] Scrivere il modulo C puro **ToF 8×8 a 3 zone + Cliff 25 cm** (EDC §6).
 - [ ] Avviare la bozza **Stateflow** (`INIT / NORMAL / DEGRADED / ESTOP`) e lo script di schedulabilità **RTSA**.
@@ -77,5 +77,5 @@
 
 1. **5 V → 3.3 V su `ESP32`:** l'ESP32 **NON è 5V-tolerant** → mettere partitore **`1 kΩ + 2 kΩ`** (o level shifter) tra `WCMCU-2551 RXD` e `ESP32 GPIO`.
 2. **Quarzo `8.000 MHz` su `HW-184` (`H7`):** configurare `MCP2515` per **8 MHz** (non 16 MHz!) a `250 kbps` e verificare pin `FT` / level shifter su `MISO` e `INT`.
-3. **Un solo riferimento per tutti:** `docs/ICD_MiniRover.md` (frame CAN/UART, soglie, Task Set). Non modificare file dentro `reference_st/`.
+3. **Un solo riferimento per tutti:** `docs/ICD_MiniRover_V5.md` (frame CAN/UART, soglie, Task Set). Non modificare file dentro `reference_st/`.
 4. **Header GPLv2 + Doxygen:** usare `docs/template_header.h` all'inizio di ogni nuovo file `.c`/`.h`.
