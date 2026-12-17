@@ -83,6 +83,9 @@ static seq_tracker_t g_seq_h7_act  = {0};
 static seq_tracker_t g_seq_g4_act  = {0};
 static seq_tracker_t g_seq_g4_diag = {0};
 static seq_tracker_t g_seq_h7_diag = {0};
+#if GW_DEBUG_VERBOSE
+static seq_tracker_t g_seq_g4_sonars = {0};
+#endif
 
 /* ========================================================================== */
 /* Local Helper Functions                                                     */
@@ -284,6 +287,9 @@ static void task_can2uart(void *arg)
     uint8_t        comm_loss_seq       = 0U;
     uint32_t       last_comm_loss_tx_ms = 0U;
     uint32_t       diag_log_div        = 0U;
+#if GW_DEBUG_VERBOSE
+    uint32_t       sonar_log_div       = 0U;
+#endif
 
     for (;;) {
         gw_service_twai_alerts();
@@ -387,6 +393,43 @@ static void task_can2uart(void *arg)
                             gw_inc_can_err();
                         }
                         break;
+
+#if GW_DEBUG_VERBOSE
+                    /* Bench observability only: decode G4_SONARS (0x412, not bridged to G0) */
+                    case MINIROVER_CAN_G4_SONARS_FRAME_ID:
+                        if ((dlc == MINIROVER_CAN_G4_SONARS_LENGTH) &&
+                            gw_verify_can_crc(id, rx_msg.data, dlc)) {
+                            struct minirover_can_g4_sonars_t g4_son;
+                            if (minirover_can_g4_sonars_unpack(&g4_son, rx_msg.data, dlc) == 0) {
+                                const bool fresh = gw_seq_check_and_update(
+                                    &g_seq_g4_sonars, g4_son.seq_cnt, now_ms);
+                                if (xSemaphoreTake(g_state_mutex, pdMS_TO_TICKS(5)) == pdTRUE) {
+                                    g_state.can_rx_total++;
+                                    xSemaphoreGive(g_state_mutex);
+                                }
+                                sonar_log_div++;
+                                if ((sonar_log_div >= 17U) || !fresh) {
+                                    sonar_log_div = 0U;
+                                    static const char k_sid[3] = { 'L', 'F', 'R' };
+                                    const char last_ch = (g4_son.sonar_last_id < 3U) ? k_sid[g4_son.sonar_last_id] : '?';
+                                    printf("[CAN_RX] ID=0x412 (G4_SONARS) | seq=%3u (%s) | L=%4u F=%4u R=%4u cm | v=%u%u%u | last=%c | CRC=OK\r\n",
+                                           g4_son.seq_cnt,
+                                           fresh ? "OK" : "STALE",
+                                           (unsigned)g4_son.sonar_left_cm,
+                                           (unsigned)g4_son.sonar_front_cm,
+                                           (unsigned)g4_son.sonar_right_cm,
+                                           (unsigned)g4_son.sonar_left_valid,
+                                           (unsigned)g4_son.sonar_front_valid,
+                                           (unsigned)g4_son.sonar_right_valid,
+                                           last_ch);
+                                }
+                            }
+                        } else {
+                            gw_inc_can_err();
+                            printf("[CAN_RX] ID=0x412 | CRC=ERR (discarded)\r\n");
+                        }
+                        break;
+#endif
 
                     default:
                         /* Other CAN frames (consensus, sensors, IMU) are not bridged to G0 */

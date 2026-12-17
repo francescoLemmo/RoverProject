@@ -22,6 +22,7 @@
 #include "adc.h"
 #include "fdcan.h"
 #include "usart.h"
+#include "tim.h"
 #include "gpio.h"
 
 /* Private includes ----------------------------------------------------------*/
@@ -96,6 +97,7 @@ int main(void)
   MX_ADC1_Init();
   MX_LPUART1_UART_Init();
   MX_FDCAN1_Init();
+  MX_TIM1_Init();
   /* USER CODE BEGIN 2 */
   /* Run STM32G4 ADC1 single-ended self-calibration before starting FreeRTOS */
   if (HAL_ADCEx_Calibration_Start(&hadc1, ADC_SINGLE_ENDED) != HAL_OK)

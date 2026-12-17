@@ -30,12 +30,29 @@
 #include "adc.h"
 #include "usart.h"
 #include "fdcan.h"
+#include "tim.h"
 #include "rover_protocol.h"
+#include "sonar_tdm.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
 /* USER CODE BEGIN PTD */
-
+/**
+ * @brief Lock-free-style snapshot of latest validated CAN RX frames for
+ *        low-priority UART logging (keeps blocking UART out of T_G4_CAN_Rx).
+ */
+typedef struct {
+  uint8_t                            esp_valid;
+  uint8_t                            esp_fresh;
+  struct minirover_can_esp32_diag_t  esp_msg;
+  uint8_t                            diag_valid;
+  uint8_t                            diag_fresh;
+  struct minirover_can_g4_diag_t     diag_msg;
+  uint8_t                            estop_valid;
+  struct minirover_can_g4_estop_t    estop_msg;
+  uint8_t                            crc_err_seen;
+  uint16_t                           last_crc_err_id;
+} CanRxLogSnapshot_t;
 /* USER CODE END PTD */
 
 /* Private define ------------------------------------------------------------*/
@@ -53,6 +70,10 @@
 #define TEMP_CRIT_C           (60)      /**< Critical thermal alarm threshold [degC] */
 #define TEMP_CRIT_CYCLES      (15U)     /**< 15 * 200 ms = 3.0 s continuous (Section 4.9) */
 
+/* T_G4_Sonar_TDM parameters (ICD v3.0 §4.1 & §8.3) */
+#define SONAR_TASK_PERIOD_MS  (MINIROVER_CAN_G4_SONARS_CYCLE_TIME_MS) /**< Exact TDM slot period [ms] */
+#define SONAR_LOG_DIVIDER     (2U)      /**< UART sonar log every 2 * 200 ms = 400 ms */
+
 /* Thread notification flags for T_G4_Emergency (Category B critical faults & BTN1 only) */
 #define EMERG_FLAG_THERMAL    (1U << 0) /**< Critical thermal alarm (>= 60 C for 3.0 s) */
 #define EMERG_FLAG_BUTTON     (1U << 1) /**< User E-Stop button (BTN1) */
@@ -60,7 +81,8 @@
 #define EMERG_FLAG_ALL        (EMERG_FLAG_THERMAL | EMERG_FLAG_BUTTON | EMERG_FLAG_CAN)
 
 #ifdef RTSA_STUB_MODE
-#define WCET_STUB_TEMP_US     (500U)    /**< RTSA stub WCET budget [us] */
+#define WCET_STUB_TEMP_US     (500U)    /**< RTSA stub WCET budget for Temp_Health [us] */
+#define WCET_STUB_SONAR_US    (300U)    /**< RTSA stub WCET budget for Sonar_TDM [us] */
 #endif
 
 #define CAN_RX_FLAG_NEW_MSG   (1U << 0) /**< Set by FDCAN1 RX FIFO0 ISR */
@@ -75,8 +97,9 @@
 /* USER CODE BEGIN Variables */
 static volatile int32_t g_temp_degC        = 0;  /**< Latest MCU temperature [degC] */
 static volatile uint8_t g_thermal_state    = MINIROVER_CAN_G4_DIAG_THERMAL_STATE_THERMAL_OK_CHOICE;
-static volatile uint8_t g_can_rx_err_cnt   = 0U; /**< Saturating CAN RX CRC/format error counter */
+static volatile uint8_t g_can_err_cnt      = 0U; /**< Saturating CAN RX/TX error counter */
 static volatile uint8_t g_emergency_active = 0U; /**< 1 while G4 EMERGENCY latch is active */
+static CanRxLogSnapshot_t g_can_rx_log     = {0}; /**< Latest CAN RX frames for low-prio logging */
 /* USER CODE END Variables */
 /* Definitions for T_G4_CAN_Rx */
 osThreadId_t T_G4_CAN_RxHandle;
@@ -99,6 +122,13 @@ const osThreadAttr_t T_G4_Emergency_attributes = {
   .priority = (osPriority_t) osPriorityRealtime,
   .stack_size = 256 * 4
 };
+/* Definitions for T_G4_Sonar_TDM */
+osThreadId_t T_G4_Sonar_TDMHandle;
+const osThreadAttr_t T_G4_Sonar_TDM_attributes = {
+  .name = "T_G4_Sonar_TDM",
+  .priority = (osPriority_t) osPriorityNormal,
+  .stack_size = 256 * 4
+};
 /* Definitions for uartMutex */
 osMutexId_t uartMutexHandle;
 const osMutexAttr_t uartMutex_attributes = {
@@ -113,14 +143,18 @@ static void RTSA_StubBurnUs(uint32_t us);
 #endif
 
 static HAL_StatusTypeDef CAN_SendFrame(uint32_t std_id, const uint8_t *data, uint8_t len);
+static void CAN_IncErrCnt(void);
 static void CAN_SendDiag(int32_t temp_c, uint8_t thermal_state, uint8_t err_cnt, uint8_t seq);
+static void CAN_SendSonars(const SonarTdm_Snapshot_t *snap, uint8_t seq);
 static void CAN_SendEstop(uint8_t stop_reason, uint8_t hard_lock, uint8_t seq);
 static void CAN_HandleRxFrame(const FDCAN_RxHeaderTypeDef *hdr, const uint8_t *data);
+static void Sonar_FormatVal(uint16_t dist_cm, uint8_t valid, char *buf, size_t len);
 /* USER CODE END FunctionPrototypes */
 
 void StartTaskCanRx(void *argument);
 void StartTaskTempHealth(void *argument);
 void StartTaskEmergency(void *argument);
+void StartTaskSonarTdm(void *argument);
 
 void MX_FREERTOS_Init(void); /* (MISRA C 2004 rule 8.1) */
 
@@ -162,6 +196,9 @@ void MX_FREERTOS_Init(void) {
 
   /* creation of T_G4_Emergency */
   T_G4_EmergencyHandle = osThreadNew(StartTaskEmergency, NULL, &T_G4_Emergency_attributes);
+
+  /* creation of T_G4_Sonar_TDM */
+  T_G4_Sonar_TDMHandle = osThreadNew(StartTaskSonarTdm, NULL, &T_G4_Sonar_TDM_attributes);
 
   /* USER CODE BEGIN RTOS_THREADS */
   /* add threads, ... */
@@ -219,13 +256,14 @@ void StartTaskTempHealth(void *argument)
   /* USER CODE BEGIN StartTaskTempHealth */
   (void)argument;
 
-  uint32_t next_tick  = osKernelGetTickCount();
-  uint32_t crit_cnt   = 0U;
-  uint32_t log_div    = 0U;
-  uint8_t  alarm_sent = 0U;
-  uint8_t seq_cnt = 0U;
+  uint32_t next_tick     = osKernelGetTickCount();
+  uint32_t crit_cnt      = 0U;
+  uint32_t log_div       = 0U;
+  uint32_t sonar_log_div = 0U;
+  uint8_t  alarm_sent    = 0U;
+  uint8_t  seq_cnt       = 0U;
 
-  char     line[80];
+  char     line[120];
 
   /* Infinite loop: exact 200 ms period without drift */
   for(;;)
@@ -282,20 +320,105 @@ void StartTaskTempHealth(void *argument)
         alarm_sent = 0U;
       }
 
-      CAN_SendDiag(temp_c, g_thermal_state, g_can_rx_err_cnt, seq_cnt++);
+      CAN_SendDiag(temp_c, g_thermal_state, g_can_err_cnt, seq_cnt++);
 
-      /* Log temperature over UART every 1 second (5 cycles * 200 ms) */
+      /* Snapshot CAN RX diagnostic log state atomically (zero blocking in T_G4_CAN_Rx) */
+      CanRxLogSnapshot_t rx_log;
+      taskENTER_CRITICAL();
+      rx_log = g_can_rx_log;
+      g_can_rx_log.estop_valid  = 0U;
+      g_can_rx_log.crc_err_seen = 0U;
+      taskEXIT_CRITICAL();
+
+      if (rx_log.crc_err_seen != 0U)
+      {
+        snprintf(line, sizeof(line),
+                 "[CAN_RX] ID=0x%03X | CRC=ERR (discarded)\r\n",
+                 (unsigned int)rx_log.last_crc_err_id);
+        UART_Log(line);
+      }
+      if (rx_log.estop_valid != 0U)
+      {
+        snprintf(line, sizeof(line),
+                 "[CAN_RX] ID=0x%03X (ESTOP) | seq=%3u | reason=%u | lock=%u | CRC=OK\r\n",
+                 (unsigned int)MINIROVER_CAN_G4_ESTOP_FRAME_ID,
+                 (unsigned int)rx_log.estop_msg.seq_cnt,
+                 (unsigned int)rx_log.estop_msg.stop_reason,
+                 (unsigned int)rx_log.estop_msg.hard_lock);
+        UART_Log(line);
+      }
+
+      /* Log temperature & CAN RX summaries over UART every 1 second (5 cycles * 200 ms) */
       log_div++;
       if (log_div >= TEMP_LOG_DIVIDER)
       {
         log_div = 0U;
+        taskENTER_CRITICAL();
+        g_can_rx_log.esp_valid  = 0U;
+        g_can_rx_log.diag_valid = 0U;
+        taskEXIT_CRITICAL();
+
         const char *st_str = (g_thermal_state == MINIROVER_CAN_G4_DIAG_THERMAL_STATE_THERMAL_CRIT_CHOICE) ? "CRIT" :
                              (g_thermal_state == MINIROVER_CAN_G4_DIAG_THERMAL_STATE_THERMAL_WARN_CHOICE) ? "WARN" : "OK";
         snprintf(line, sizeof(line),
-                 "[TEMP] raw=%4lu | T=%ld C | state=%s\r\n",
-                 (unsigned long)adc_raw, (long)temp_c, st_str);
+                 "[TEMP] raw=%4lu | T=%ld C | state=%s | can_err=%u\r\n",
+                 (unsigned long)adc_raw, (long)temp_c, st_str, (unsigned int)g_can_err_cnt);
         UART_Log(line);
         HAL_GPIO_TogglePin(LD2_GPIO_Port, LD2_Pin);
+
+        if (rx_log.esp_valid != 0U)
+        {
+          snprintf(line, sizeof(line),
+                   "[CAN_RX] ID=0x513 (ESP32) | seq=%3u (%s) | master=%u | g0=%u | uart=%u | bt=%u | err=%u/%u | CRC=OK\r\n",
+                   (unsigned int)rx_log.esp_msg.seq_cnt,
+                   (rx_log.esp_fresh != 0U) ? "OK" : "STALE",
+                   (unsigned int)rx_log.esp_msg.active_master_node,
+                   (unsigned int)rx_log.esp_msg.g0_alive,
+                   (unsigned int)rx_log.esp_msg.uart_link_ok,
+                   (unsigned int)rx_log.esp_msg.bt_joy_connected,
+                   (unsigned int)rx_log.esp_msg.can_err_cnt,
+                   (unsigned int)rx_log.esp_msg.uart_err_cnt);
+          UART_Log(line);
+        }
+
+        if (rx_log.diag_valid != 0U)
+        {
+          snprintf(line, sizeof(line),
+                   "[CAN_RX] ID=0x50A | seq=%3u (%s) | T=%d C | state=%u | CRC=OK\r\n",
+                   (unsigned int)rx_log.diag_msg.seq_cnt,
+                   (rx_log.diag_fresh != 0U) ? "OK" : "STALE",
+                   (int)(rx_log.diag_msg.temp_g4 / CAN_TEMP_SCALE_CC),
+                   (unsigned int)rx_log.diag_msg.thermal_state);
+          UART_Log(line);
+        }
+      }
+
+      /* Log latest TDM sonar snapshot every 400 ms (keeps blocking UART out of 30 ms sonar task) */
+      sonar_log_div++;
+      if (sonar_log_div >= SONAR_LOG_DIVIDER)
+      {
+        sonar_log_div = 0U;
+        SonarTdm_Snapshot_t s_snap;
+        SonarTdm_GetSnapshot(&s_snap);
+
+        char s_l[8], s_f[8], s_r[8];
+        Sonar_FormatVal(s_snap.dist_cm[SONAR_ID_LEFT],  s_snap.valid[SONAR_ID_LEFT],  s_l, sizeof(s_l));
+        Sonar_FormatVal(s_snap.dist_cm[SONAR_ID_FRONT], s_snap.valid[SONAR_ID_FRONT], s_f, sizeof(s_f));
+        Sonar_FormatVal(s_snap.dist_cm[SONAR_ID_RIGHT], s_snap.valid[SONAR_ID_RIGHT], s_r, sizeof(s_r));
+
+        static const char k_id_ch[3] = { 'L', 'F', 'R' };
+        char last_ch = (s_snap.last_id < SONAR_TDM_COUNT) ? k_id_ch[s_snap.last_id] : '?';
+        const char *mov_str = (s_snap.mov_dir == SONAR_MOV_EVADE_LEFT)  ? "EV_L" :
+                              (s_snap.mov_dir == SONAR_MOV_EVADE_RIGHT) ? "EV_R" : "NONE";
+
+        snprintf(line, sizeof(line),
+                 "[SONAR] L=%s | F=%s | R=%s | v=%u%u%u | last=%c | mov=%s\r\n",
+                 s_l, s_f, s_r,
+                 (unsigned int)s_snap.valid[SONAR_ID_LEFT],
+                 (unsigned int)s_snap.valid[SONAR_ID_FRONT],
+                 (unsigned int)s_snap.valid[SONAR_ID_RIGHT],
+                 last_ch, mov_str);
+        UART_Log(line);
       }
     }
     HAL_ADC_Stop(&hadc1);
@@ -364,6 +487,52 @@ void StartTaskEmergency(void *argument)
     }
   }
   /* USER CODE END StartTaskEmergency */
+}
+
+/* USER CODE BEGIN Header_StartTaskSonarTdm */
+/**
+* @brief Function implementing the T_G4_Sonar_TDM thread.
+* @param argument: Not used
+* @retval None
+*/
+/* USER CODE END Header_StartTaskSonarTdm */
+void StartTaskSonarTdm(void *argument)
+{
+  /* USER CODE BEGIN StartTaskSonarTdm */
+  (void)argument;
+
+#ifndef RTSA_STUB_MODE
+  SonarTdm_Init(&htim1, osThreadGetId());
+  uint8_t             seq_cnt = 0U;
+  SonarTdm_Snapshot_t snap;
+#endif /* RTSA_STUB_MODE */
+
+  uint32_t next_tick = osKernelGetTickCount();
+
+  /* Infinite loop: exact 30 ms TDM cycle (L -> F -> R, 90 ms full scan) */
+  for(;;)
+  {
+#ifdef RTSA_STUB_MODE
+    /* RTSA deliverable: consume CPU time matching estimated WCET */
+    RTSA_StubBurnUs(WCET_STUB_SONAR_US);
+#else
+    SonarTdm_Step(&snap);
+    /* Publish 0x412 only after the initial L->F->R boot sweep avoids false FAULTs */
+    if (snap.ready != 0U)
+    {
+      CAN_SendSonars(&snap, seq_cnt++);
+    }
+#endif /* RTSA_STUB_MODE */
+
+    next_tick += SONAR_TASK_PERIOD_MS;
+    if (osDelayUntil(next_tick) != osOK)
+    {
+      /* Overrun recovery: enforce >= 5 ms acoustic quiet guard and re-sync phase */
+      (void)osDelay(5U);
+      next_tick = osKernelGetTickCount();
+    }
+  }
+  /* USER CODE END StartTaskSonarTdm */
 }
 
 /* Private application code --------------------------------------------------*/
@@ -436,7 +605,30 @@ static HAL_StatusTypeDef CAN_SendFrame(uint32_t std_id, const uint8_t *data, uin
   tx_hdr.TxEventFifoControl  = FDCAN_NO_TX_EVENTS;
   tx_hdr.MessageMarker       = 0U;
 
-  return HAL_FDCAN_AddMessageToTxFifoQ(&hfdcan1, &tx_hdr, data);
+  /* Guard FDCAN1 Tx FIFO Message RAM access across concurrent RTOS tasks */
+  taskENTER_CRITICAL();
+  HAL_StatusTypeDef status = HAL_FDCAN_AddMessageToTxFifoQ(&hfdcan1, &tx_hdr, data);
+  taskEXIT_CRITICAL();
+
+  if (status != HAL_OK)
+  {
+    CAN_IncErrCnt();
+  }
+
+  return status;
+}
+
+/**
+ * @brief  Atomically increment the saturating CAN RX/TX error counter (0..255).
+ */
+static void CAN_IncErrCnt(void)
+{
+  taskENTER_CRITICAL();
+  if (g_can_err_cnt < 255U)
+  {
+    g_can_err_cnt++;
+  }
+  taskEXIT_CRITICAL();
 }
 
 /**
@@ -466,6 +658,66 @@ static void CAN_SendDiag(int32_t temp_c, uint8_t thermal_state, uint8_t err_cnt,
       MINIROVER_CAN_G4_DIAG_LENGTH - 1U
     );
     (void)CAN_SendFrame(MINIROVER_CAN_G4_DIAG_FRAME_ID, tx_data, MINIROVER_CAN_G4_DIAG_LENGTH);
+  }
+}
+
+/**
+ * @brief  Pack and transmit CAN_G4_SONARS (0x412, 8 bytes) using cantools and ICD v3.0 CRC-8.
+ * @param  snap Pointer to latest TDM sonar snapshot.
+ * @param  seq  Cyclic sequence counter (0..255).
+ */
+static void CAN_SendSonars(const SonarTdm_Snapshot_t *snap, uint8_t seq)
+{
+  if (snap == NULL)
+  {
+    return;
+  }
+
+  struct minirover_can_g4_sonars_t msg = {0};
+  uint8_t tx_data[MINIROVER_CAN_G4_SONARS_LENGTH];
+
+  msg.sonar_front_cm    = snap->dist_cm[SONAR_ID_FRONT];
+  msg.sonar_left_cm     = snap->dist_cm[SONAR_ID_LEFT];
+  msg.sonar_right_cm    = snap->dist_cm[SONAR_ID_RIGHT];
+  msg.sonar_left_valid  = snap->valid[SONAR_ID_LEFT];
+  msg.sonar_front_valid = snap->valid[SONAR_ID_FRONT];
+  msg.sonar_right_valid = snap->valid[SONAR_ID_RIGHT];
+  msg.sonar_last_id     = snap->last_id;
+  msg.seq_cnt           = seq;
+  msg.crc8              = 0U;
+
+  if (minirover_can_g4_sonars_pack(tx_data, &msg, sizeof(tx_data)) == (int)MINIROVER_CAN_G4_SONARS_LENGTH)
+  {
+    /* Compute end-to-end CRC-8 over [id_lo, id_hi, B0..B6] */
+    tx_data[MINIROVER_CAN_G4_SONARS_LENGTH - 1U] = rover_crc8_can_compute(
+      (uint16_t)MINIROVER_CAN_G4_SONARS_FRAME_ID,
+      tx_data,
+      MINIROVER_CAN_G4_SONARS_LENGTH - 1U
+    );
+    (void)CAN_SendFrame(MINIROVER_CAN_G4_SONARS_FRAME_ID, tx_data, MINIROVER_CAN_G4_SONARS_LENGTH);
+  }
+}
+
+/**
+ * @brief  Format a single sonar reading for compact UART console output.
+ * @param  dist_cm Measured distance [cm] or special code (4094/4095).
+ * @param  valid   Validity flag (0=FAULT, 1=OK/NO_ECHO).
+ * @param  buf     Destination string buffer.
+ * @param  len     Destination buffer capacity in bytes.
+ */
+static void Sonar_FormatVal(uint16_t dist_cm, uint8_t valid, char *buf, size_t len)
+{
+  if ((valid == 0U) || (dist_cm == MINIROVER_CAN_G4_SONARS_SONAR_FRONT_CM_SENSOR_FAULT_CHOICE))
+  {
+    snprintf(buf, len, "FAULT");
+  }
+  else if (dist_cm == MINIROVER_CAN_G4_SONARS_SONAR_FRONT_CM_NO_ECHO_CHOICE)
+  {
+    snprintf(buf, len, "NO_EC");
+  }
+  else
+  {
+    snprintf(buf, len, "%3ucm", (unsigned int)dist_cm);
   }
 }
 
@@ -508,8 +760,6 @@ static void CAN_HandleRxFrame(const FDCAN_RxHeaderTypeDef *hdr, const uint8_t *d
   static uint8_t diag_prev_seq = 0U;
   static uint8_t esp_seq_init  = 0U;
   static uint8_t esp_prev_seq  = 0U;
-  static uint8_t esp_log_div   = 0U;
-  char line[120];
 
   if (hdr->Identifier == MINIROVER_CAN_G4_DIAG_FRAME_ID)
   {
@@ -522,11 +772,11 @@ static void CAN_HandleRxFrame(const FDCAN_RxHeaderTypeDef *hdr, const uint8_t *d
     if (expected_crc != data[MINIROVER_CAN_G4_DIAG_LENGTH - 1U])
     {
       /* Bad CRC: discard frame without updating prev_seq or last_rx_tick */
-      if (g_can_rx_err_cnt < 255U)
-      {
-        g_can_rx_err_cnt++;
-      }
-      UART_Log("[CAN_RX] ID=0x50A | CRC=ERR (discarded)\r\n");
+      CAN_IncErrCnt();
+      taskENTER_CRITICAL();
+      g_can_rx_log.crc_err_seen    = 1U;
+      g_can_rx_log.last_crc_err_id = (uint16_t)hdr->Identifier;
+      taskEXIT_CRITICAL();
       return;
     }
 
@@ -552,14 +802,11 @@ static void CAN_HandleRxFrame(const FDCAN_RxHeaderTypeDef *hdr, const uint8_t *d
       seq_fresh = false;
     }
 
-    snprintf(line, sizeof(line),
-             "[CAN_RX] ID=0x%03lX | seq=%3u (%s) | T=%d C | state=%u | CRC=OK\r\n",
-             (unsigned long)hdr->Identifier,
-             (unsigned int)rx_msg.seq_cnt,
-             seq_fresh ? "OK" : "STALE",
-             (int)(rx_msg.temp_g4 / CAN_TEMP_SCALE_CC),
-             (unsigned int)rx_msg.thermal_state);
-    UART_Log(line);
+    taskENTER_CRITICAL();
+    g_can_rx_log.diag_valid = 1U;
+    g_can_rx_log.diag_fresh = seq_fresh ? 1U : 0U;
+    g_can_rx_log.diag_msg   = rx_msg;
+    taskEXIT_CRITICAL();
   }
   else if (hdr->Identifier == MINIROVER_CAN_G4_ESTOP_FRAME_ID)
   {
@@ -574,14 +821,19 @@ static void CAN_HandleRxFrame(const FDCAN_RxHeaderTypeDef *hdr, const uint8_t *d
       struct minirover_can_g4_estop_t estop_msg;
       if (minirover_can_g4_estop_unpack(&estop_msg, data, MINIROVER_CAN_G4_ESTOP_LENGTH) == 0)
       {
-        snprintf(line, sizeof(line),
-                 "[CAN_RX] ID=0x%03lX (ESTOP) | seq=%3u | reason=%u | lock=%u | CRC=OK\r\n",
-                 (unsigned long)hdr->Identifier,
-                 (unsigned int)estop_msg.seq_cnt,
-                 (unsigned int)estop_msg.stop_reason,
-                 (unsigned int)estop_msg.hard_lock);
-        UART_Log(line);
+        taskENTER_CRITICAL();
+        g_can_rx_log.estop_valid = 1U;
+        g_can_rx_log.estop_msg   = estop_msg;
+        taskEXIT_CRITICAL();
       }
+    }
+    else
+    {
+      CAN_IncErrCnt();
+      taskENTER_CRITICAL();
+      g_can_rx_log.crc_err_seen    = 1U;
+      g_can_rx_log.last_crc_err_id = (uint16_t)hdr->Identifier;
+      taskEXIT_CRITICAL();
     }
   }
   else if (hdr->Identifier == MINIROVER_CAN_ESP32_DIAG_FRAME_ID)
@@ -594,11 +846,11 @@ static void CAN_HandleRxFrame(const FDCAN_RxHeaderTypeDef *hdr, const uint8_t *d
 
     if (expected_crc != data[MINIROVER_CAN_ESP32_DIAG_LENGTH - 1U])
     {
-      if (g_can_rx_err_cnt < 255U)
-      {
-        g_can_rx_err_cnt++;
-      }
-      UART_Log("[CAN_RX] ID=0x513 (ESP32) | CRC=ERR (discarded)\r\n");
+      CAN_IncErrCnt();
+      taskENTER_CRITICAL();
+      g_can_rx_log.crc_err_seen    = 1U;
+      g_can_rx_log.last_crc_err_id = (uint16_t)hdr->Identifier;
+      taskEXIT_CRITICAL();
       return;
     }
 
@@ -623,23 +875,11 @@ static void CAN_HandleRxFrame(const FDCAN_RxHeaderTypeDef *hdr, const uint8_t *d
       seq_fresh = false;
     }
 
-    /* Log ESP32 gateway diagnostic summary every 1 s (5 * 200 ms) or on stale seq */
-    esp_log_div++;
-    if ((esp_log_div >= 5U) || !seq_fresh)
-    {
-      esp_log_div = 0U;
-      snprintf(line, sizeof(line),
-               "[CAN_RX] ID=0x513 (ESP32) | seq=%3u (%s) | master=%u | g0=%u | uart=%u | bt=%u | err=%u/%u | CRC=OK\r\n",
-               (unsigned int)esp_msg.seq_cnt,
-               seq_fresh ? "OK" : "STALE",
-               (unsigned int)esp_msg.active_master_node,
-               (unsigned int)esp_msg.g0_alive,
-               (unsigned int)esp_msg.uart_link_ok,
-               (unsigned int)esp_msg.bt_joy_connected,
-               (unsigned int)esp_msg.can_err_cnt,
-               (unsigned int)esp_msg.uart_err_cnt);
-      UART_Log(line);
-    }
+    taskENTER_CRITICAL();
+    g_can_rx_log.esp_valid = 1U;
+    g_can_rx_log.esp_fresh = seq_fresh ? 1U : 0U;
+    g_can_rx_log.esp_msg   = esp_msg;
+    taskEXIT_CRITICAL();
   }
 }
 
@@ -649,6 +889,11 @@ void HAL_FDCAN_RxFifo0Callback(FDCAN_HandleTypeDef *hfdcan, uint32_t RxFifo0ITs)
   {
     (void)osThreadFlagsSet(T_G4_CAN_RxHandle, CAN_RX_FLAG_NEW_MSG);
   }
+}
+
+void HAL_TIM_IC_CaptureCallback(TIM_HandleTypeDef *htim)
+{
+  SonarTdm_HandleCaptureIsr(htim);
 }
 
 

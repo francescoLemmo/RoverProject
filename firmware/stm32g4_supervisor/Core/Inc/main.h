@@ -59,6 +59,12 @@ void Error_Handler(void);
 /* Private defines -----------------------------------------------------------*/
 #define LD2_Pin GPIO_PIN_5
 #define LD2_GPIO_Port GPIOA
+#define SONAR_L_TRIG_Pin GPIO_PIN_10
+#define SONAR_L_TRIG_GPIO_Port GPIOB
+#define SONAR_F_TRIG_Pin GPIO_PIN_4
+#define SONAR_F_TRIG_GPIO_Port GPIOB
+#define SONAR_R_TRIG_Pin GPIO_PIN_5
+#define SONAR_R_TRIG_GPIO_Port GPIOB
 
 /* USER CODE BEGIN Private defines */
 
