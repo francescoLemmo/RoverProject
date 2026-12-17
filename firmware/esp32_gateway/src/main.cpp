@@ -2,7 +2,7 @@
  * @file    main.cpp
  * @brief   Arduino-ESP32 bootstrap entry point for the Mini Rover CAN-UART
  *          Gateway on ESP32-S3-N16R8 (ICD v3.0).
- * @author  Team MiniRover (RTSA / EDC / AES)
+ * @author  Team ConFiG
  * @date    2026-12-14
  *
  * @note    Manually written module (not auto-generated).

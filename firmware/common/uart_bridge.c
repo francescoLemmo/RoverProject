@@ -2,7 +2,7 @@
  * @file    uart_bridge.c
  * @brief   Implementation of the ICD v3.0 section 5 UART framing encoder and
  *          byte-oriented FSM parser (0xAA 0x55 | ID(2B LE) | LEN | PAYLOAD | CRC8_U).
- * @author  Team MiniRover (RTSA / EDC / AES)
+ * @author  Team ConFiG
  * @date    2026-12-14
  *
  * @note    Manually written module (not auto-generated).

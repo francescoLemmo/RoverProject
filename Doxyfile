@@ -1,0 +1,35 @@
+# Doxyfile for Mini Rover High-Reliability Control & Supervision
+
+PROJECT_NAME           = "Mini Rover ad Alta Affidabilita"
+PROJECT_NUMBER         = "5.0"
+PROJECT_BRIEF          = "Sistema distribuito fault-tolerant su STM32H725, NUCLEO-G474RE, STM32G071 ed ESP32-S3"
+OUTPUT_DIRECTORY       = docs/doxygen
+OUTPUT_LANGUAGE        = English
+
+INPUT                  = README.md \
+                         docs/ICD_MiniRover_V5.md \
+                         firmware/common \
+                         firmware/stm32h7_supervisor \
+                         firmware/stm32g4_supervisor \
+                         firmware/stm32g0_motors \
+                         firmware/esp32_gateway \
+                         tests/unit_protocol
+
+FILE_PATTERNS          = *.c *.h *.cpp *.hpp *.md
+RECURSIVE              = YES
+
+# Exclude vendor ST libraries, auto-generated DBC code noise, and build outputs
+EXCLUDE_PATTERNS       = */Drivers/* */Middlewares/* */Debug/* */Release/* */build/* */.pio/* */ws_cube/* */reference_st/*
+
+EXTRACT_ALL            = YES
+EXTRACT_STATIC         = YES
+OPTIMIZE_OUTPUT_FOR_C  = YES
+JAVADOC_AUTOBRIEF      = YES
+WARN_IF_UNDOCUMENTED   = YES
+WARN_NO_PARAMDOC       = YES
+
+GENERATE_HTML          = YES
+HTML_OUTPUT            = html
+GENERATE_LATEX         = NO
+GENERATE_TREEVIEW      = YES
+USE_MDFILE_AS_MAINPAGE = README.md

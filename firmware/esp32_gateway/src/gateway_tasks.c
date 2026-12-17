@@ -12,7 +12,7 @@
  *          - T_ESP_Diag     (prio 2): Periodic 200 ms transmission of 0x513
  *            CAN_ESP32_DIAG and 1 Hz UART0 status summary.
  *
- * @author  Team MiniRover (RTSA / EDC / AES)
+ * @author  Team ConFiG
  * @date    2026-12-14
  *
  * @note    Manually written module (not auto-generated).

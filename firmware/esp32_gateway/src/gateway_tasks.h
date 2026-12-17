@@ -2,7 +2,7 @@
  * @file    gateway_tasks.h
  * @brief   Public interface for the ESP32-S3 CAN-UART Gateway RTOS subsystem
  *          implementing ICD v3.0 sections 5 and 8.4.
- * @author  Team MiniRover (RTSA / EDC / AES)
+ * @author  Team ConFiG
  * @date    2026-12-14
  *
  * @note    Manually written module (not auto-generated).

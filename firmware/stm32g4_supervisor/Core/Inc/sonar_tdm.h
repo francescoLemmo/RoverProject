@@ -11,7 +11,7 @@
  *          Includes the REQ-OBB-14 moving-obstacle tracker (150..300 cm band,
  *          180..3000 ms inter-sensor arrival window).
  *
- * @author  Team MiniRover (RTSA / EDC / AES)
+ * @author  Team ConFiG
  * @date    2026-12-16
  *
  * @note    Manually written module (not auto-generated).

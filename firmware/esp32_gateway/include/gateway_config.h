@@ -2,7 +2,7 @@
  * @file    gateway_config.h
  * @brief   Hardware pinout, CAN/UART parameters, timeouts, and RTOS settings
  *          for the ESP32-S3-N16R8 CAN-UART Gateway (ICD v3.0).
- * @author  Team MiniRover (RTSA / EDC / AES)
+ * @author  Team ConFiG
  * @date    2026-12-14
  *
  * @note    Manually written module (not auto-generated).
