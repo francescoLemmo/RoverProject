@@ -31,6 +31,7 @@
 
 #include "gateway_tasks.h"
 #include "gateway_config.h"
+#include "ble_joystick.h"
 #include "uart_bridge.h"
 
 #include "minirover.h"
@@ -583,7 +584,7 @@ static void task_diag(void *arg)
         diag.uart_link_ok       = snap.uart_link_ok;
         diag.g0_alive           = snap.g0_alive;
         diag.active_master_node = snap.active_master_node;
-        diag.bt_joy_connected   = snap.bt_joy_connected;
+        diag.bt_joy_connected   = ble_joystick_is_connected() ? 1U : 0U;
         diag.uart_err_cnt       = snap.uart_err_cnt;
         diag.can_err_cnt        = snap.can_err_cnt;
         diag.seq_cnt            = seq_cnt++;
@@ -611,12 +612,15 @@ static void task_diag(void *arg)
         log_div++;
         if (log_div >= GW_DIAG_LOG_DIVIDER) {
             log_div = 0U;
-            printf("[ESP_DIAG] TX 0x513 seq=%3u | master=%s | g0=%u | uart=%u | bt=%u | can_rx=%lu | uart_rx=%lu | err(C/U)=%u/%u\r\n",
+            ble_joystick_state_t j_st;
+            ble_joystick_get_state(&j_st);
+            printf("[ESP_DIAG] TX 0x513 seq=%3u | master=%s | g0=%u | uart=%u | bt=%u (hid=%lu) | can_rx=%lu | uart_rx=%lu | err(C/U)=%u/%u\r\n",
                    diag.seq_cnt,
                    gw_node_name(snap.active_master_node),
                    snap.g0_alive,
                    snap.uart_link_ok,
-                   snap.bt_joy_connected,
+                   diag.bt_joy_connected,
+                   (unsigned long)j_st.report_count,
                    (unsigned long)snap.can_rx_total,
                    (unsigned long)snap.uart_rx_total,
                    snap.can_err_cnt,
@@ -624,6 +628,104 @@ static void task_diag(void *arg)
         }
 
         vTaskDelayUntil(&last_wake, pdMS_TO_TICKS(GW_DIAG_PERIOD_MS));
+    }
+}
+
+/**
+ * @brief  T_ESP_BT_Joy: Transmit 0x40B CAN_ESP32_JOYSTICK every 20 ms on Core 0,
+ *         plus immediate (< 1 ms) transmission upon BTN1 (E-Stop) rising edge
+ *         (ICD v5.0 section 5 rule 5 & section 8.4).
+ */
+static void task_bt_joy(void *arg)
+{
+    (void)arg;
+
+    ble_joystick_set_estop_notify_task(xTaskGetCurrentTaskHandle());
+
+    const TickType_t period_ticks = pdMS_TO_TICKS(GW_BT_JOY_PERIOD_MS);
+    TickType_t       next_wake    = xTaskGetTickCount() + period_ticks;
+    uint8_t          seq_cnt      = 0U;
+
+#if GW_DEBUG_VERBOSE
+    ble_joystick_state_t prev_log      = {0};
+    bool                 prev_log_init = false;
+    uint32_t             last_log_ms   = 0U;
+#endif
+
+    for (;;) {
+        const TickType_t now_tick   = xTaskGetTickCount();
+        const int32_t    diff_ticks = (int32_t)(next_wake - now_tick);
+        const TickType_t wait_ticks = (diff_ticks > 0) ? (TickType_t)diff_ticks : 0U;
+
+        const uint32_t notified     = ulTaskNotifyTake(pdTRUE, wait_ticks);
+        const bool     estop_urgent = (notified > 0U);
+
+        ble_joystick_state_t joy;
+        ble_joystick_get_state(&joy);
+
+        struct minirover_can_esp32_joystick_t msg = {0};
+        msg.joy_x          = joy.joy_x;
+        msg.joy_y          = joy.joy_y;
+        msg.btn_estop      = joy.btn_estop;
+        msg.btn_rearm      = joy.btn_rearm;
+        msg.rev_unlock_rsv = 0U;
+        msg.joy_valid      = joy.joy_valid;
+        msg.seq_cnt        = seq_cnt++;
+        msg.crc8           = 0U;
+
+        uint8_t tx_buf[MINIROVER_CAN_ESP32_JOYSTICK_LENGTH];
+        if (minirover_can_esp32_joystick_pack(tx_buf, &msg, sizeof(tx_buf)) ==
+            (int)MINIROVER_CAN_ESP32_JOYSTICK_LENGTH) {
+            tx_buf[MINIROVER_CAN_ESP32_JOYSTICK_LENGTH - 1U] = rover_crc8_can_compute(
+                (uint16_t)MINIROVER_CAN_ESP32_JOYSTICK_FRAME_ID,
+                tx_buf,
+                MINIROVER_CAN_ESP32_JOYSTICK_LENGTH - 1U);
+
+            twai_message_t tx_msg;
+            memset(&tx_msg, 0, sizeof(tx_msg));
+            tx_msg.identifier       = MINIROVER_CAN_ESP32_JOYSTICK_FRAME_ID;
+            tx_msg.data_length_code = MINIROVER_CAN_ESP32_JOYSTICK_LENGTH;
+            memcpy(tx_msg.data, tx_buf, MINIROVER_CAN_ESP32_JOYSTICK_LENGTH);
+
+            if (twai_transmit(&tx_msg, pdMS_TO_TICKS(5)) != ESP_OK) {
+                gw_inc_can_err();
+            }
+        }
+
+#if GW_DEBUG_VERBOSE
+        const uint32_t now_ms = gw_now_ms();
+        const bool discrete_changed =
+            !prev_log_init ||
+            (joy.joy_valid != prev_log.joy_valid) ||
+            (joy.btn_estop != prev_log.btn_estop) ||
+            (joy.btn_rearm != prev_log.btn_rearm);
+        const bool axis_changed =
+            (joy.joy_x != prev_log.joy_x) ||
+            (joy.joy_y != prev_log.joy_y);
+
+        if (estop_urgent || discrete_changed ||
+            (axis_changed && ((now_ms - last_log_ms) >= GW_BT_JOY_LOG_MIN_MS))) {
+            prev_log      = joy;
+            prev_log_init = true;
+            last_log_ms   = now_ms;
+            printf("[BT_JOY] TX 0x40B seq=%3u | X=%5d Y=%5d | ESTOP=%u REARM=%u | valid=%u | batt=%u%%%s\r\n",
+                   (unsigned)msg.seq_cnt,
+                   (int)msg.joy_x,
+                   (int)msg.joy_y,
+                   (unsigned)msg.btn_estop,
+                   (unsigned)msg.btn_rearm,
+                   (unsigned)msg.joy_valid,
+                   (unsigned)joy.battery_pct,
+                   estop_urgent ? " [URGENT]" : "");
+        }
+#endif
+
+        if (!estop_urgent) {
+            next_wake += period_ticks;
+            if ((int32_t)(next_wake - xTaskGetTickCount()) <= 0) {
+                next_wake = xTaskGetTickCount() + period_ticks;
+            }
+        }
     }
 }
 
@@ -758,11 +860,19 @@ bool gateway_start(void)
         task_diag, "T_ESP_Diag", GW_TASK_STACK_DIAG, NULL,
         GW_TASK_PRIO_DIAG, NULL, 0);
 
-    if ((ok1 != pdPASS) || (ok2 != pdPASS) || (ok3 != pdPASS)) {
+    BaseType_t ok4 = xTaskCreatePinnedToCore(
+        task_bt_joy, "T_ESP_BT_Joy", GW_TASK_STACK_BT_JOY, NULL,
+        GW_TASK_PRIO_BT_JOY, NULL, 0);
+
+    if ((ok1 != pdPASS) || (ok2 != pdPASS) || (ok3 != pdPASS) || (ok4 != pdPASS)) {
         printf("[ERR] Failed to create one or more gateway tasks\r\n");
         return false;
     }
 
-    printf("[INIT] MiniRover ESP32-S3 Gateway ready (ICD v3.0)\r\n");
+    if (!ble_joystick_start()) {
+        printf("[WARN] BLE HID host failed to start (CAN-UART bridge still active)\r\n");
+    }
+
+    printf("[INIT] MiniRover ESP32-S3 Gateway & BLE Host ready (ICD v5.0)\r\n");
     return true;
 }

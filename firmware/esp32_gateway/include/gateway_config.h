@@ -87,15 +87,46 @@ extern "C" {
 #define GW_UART_RX_POLL_TIMEOUT_MS (20U)        /**< Allows periodic g0_alive expiry check */
 
 /* ========================================================================== */
-/* FreeRTOS Task Priorities & Stack Sizes (ICD v3.0 section 8.4)              */
+/* BLE HID Controller Parameters — 8BitDo Ultimate 2C Wireless (ICD v5.0)     */
+/* Verified against live 116-byte HID Report Map (0x2A4B) & h=0x001D dump:    */
+/*   Report ID 1 (10 B): B0=Hat, B1=LX, B2=LY, B3=RX, B4=RY, B5=RT, B6=LT,    */
+/*                       B7=Buttons[1..8], B8=Buttons[9..16], B9=Battery[%]   */
+/* ========================================================================== */
+#define GW_BLE_SCAN_DURATION_MS    (4000U)      /**< Active BLE scan window [ms] */
+#define GW_BLE_FRESHNESS_MS        (200U)       /**< BLE freshness constant (ICD v5.0) [ms] */
+#define GW_BLE_RAW_DUMP_MIN_MS     (40U)        /**< Console throttle for raw HID dump [ms] */
+#define GW_BLE_RAW_DUMP            (0)          /**< 1 = print raw HID hex bytes on change */
+
+#define GW_BLE_HID_GAMEPAD_REP_ID  (1U)         /**< Report ID 1 (Input) = Gamepad */
+#define GW_BLE_HID_REPORT_MIN_LEN  (9U)         /**< B0..B8 mandatory, B9 = battery % */
+#define GW_BLE_HID_OFF_LX          (1U)         /**< Left stick X: 0x00=Left, 0xFF=Right */
+#define GW_BLE_HID_OFF_LY          (2U)         /**< Left stick Y: 0x00=Up/Fwd, 0xFF=Down */
+#define GW_BLE_HID_OFF_BTN0        (7U)         /**< Buttons 1..8 bitmask */
+#define GW_BLE_HID_OFF_BTN1        (8U)         /**< Buttons 9..16 bitmask */
+#define GW_BLE_HID_OFF_BATT        (9U)         /**< Battery strength [0..100 %] */
+#define GW_BLE_HID_MASK_BTN_ESTOP  (0x02U)      /**< B7 bit 1: 8BitDo 'B' -> BTN1 E-Stop */
+#define GW_BLE_HID_MASK_BTN_REARM  (0x08U)      /**< B8 bit 3: 8BitDo 'Start' -> BTN2 Rearm */
+
+#define GW_BT_JOY_PERIOD_MS        (20U)        /**< 0x40B CAN_ESP32_JOYSTICK period [ms] */
+#define GW_BT_JOY_DEADZONE         (50)         /**< +/-5% deadzone on [-1000..+1000] */
+#define GW_BT_JOY_LOG_MIN_MS       (200U)       /**< Console throttle for axis logs [ms] */
+
+/* ========================================================================== */
+/* FreeRTOS Task Priorities & Stack Sizes (ICD v5.0 section 8.4)              */
 /* Higher numerical value = higher priority in FreeRTOS.                      */
+/* Core 1: CAN2UART & UART2CAN (hard real-time bridge).                       */
+/* Core 0: BLE Host, BT Joystick TX, Diagnostics.                             */
 /* ========================================================================== */
 #define GW_TASK_PRIO_CAN2UART      (5U)
 #define GW_TASK_PRIO_UART2CAN      (5U)
+#define GW_TASK_PRIO_BT_JOY        (4U)
+#define GW_TASK_PRIO_BLE_HOST      (3U)
 #define GW_TASK_PRIO_DIAG          (2U)
 
 #define GW_TASK_STACK_CAN2UART     (4096U)
 #define GW_TASK_STACK_UART2CAN     (4096U)
+#define GW_TASK_STACK_BT_JOY       (4096U)
+#define GW_TASK_STACK_BLE_HOST     (6144U)
 #define GW_TASK_STACK_DIAG         (4096U)
 
 /* ========================================================================== */

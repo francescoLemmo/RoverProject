@@ -42,16 +42,20 @@
  *        low-priority UART logging (keeps blocking UART out of T_G4_CAN_Rx).
  */
 typedef struct {
-  uint8_t                            esp_valid;
-  uint8_t                            esp_fresh;
-  struct minirover_can_esp32_diag_t  esp_msg;
-  uint8_t                            diag_valid;
-  uint8_t                            diag_fresh;
-  struct minirover_can_g4_diag_t     diag_msg;
-  uint8_t                            estop_valid;
-  struct minirover_can_g4_estop_t    estop_msg;
-  uint8_t                            crc_err_seen;
-  uint16_t                           last_crc_err_id;
+  uint8_t                                esp_valid;
+  uint8_t                                esp_fresh;
+  struct minirover_can_esp32_diag_t      esp_msg;
+  uint8_t                                joy_seen;
+  uint8_t                                joy_fresh;
+  uint32_t                               joy_last_rx_tick;
+  struct minirover_can_esp32_joystick_t  joy_msg;
+  uint8_t                                diag_valid;
+  uint8_t                                diag_fresh;
+  struct minirover_can_g4_diag_t         diag_msg;
+  uint8_t                                estop_valid;
+  struct minirover_can_g4_estop_t        estop_msg;
+  uint8_t                                crc_err_seen;
+  uint16_t                               last_crc_err_id;
 } CanRxLogSnapshot_t;
 /* USER CODE END PTD */
 
@@ -419,6 +423,30 @@ void StartTaskTempHealth(void *argument)
                  (unsigned int)s_snap.valid[SONAR_ID_RIGHT],
                  last_ch, mov_str);
         UART_Log(line);
+
+        if (rx_log.joy_seen != 0U)
+        {
+          uint32_t age_ms = osKernelGetTickCount() - rx_log.joy_last_rx_tick;
+          if (age_ms > ROVER_HB_TIMEOUT_MS)
+          {
+            snprintf(line, sizeof(line),
+                     "[CAN_RX] ID=0x40B (JOY) | TIMEOUT (%lu ms > %u ms) | joy_lost=1\r\n",
+                     (unsigned long)age_ms, (unsigned int)ROVER_HB_TIMEOUT_MS);
+          }
+          else
+          {
+            snprintf(line, sizeof(line),
+                     "[CAN_RX] ID=0x40B (JOY) | seq=%3u (%s) | X=%5d Y=%5d | B=%u S=%u | v=%u | CRC=OK\r\n",
+                     (unsigned int)rx_log.joy_msg.seq_cnt,
+                     (rx_log.joy_fresh != 0U) ? "OK" : "STALE",
+                     (int)rx_log.joy_msg.joy_x,
+                     (int)rx_log.joy_msg.joy_y,
+                     (unsigned int)rx_log.joy_msg.btn_estop,
+                     (unsigned int)rx_log.joy_msg.btn_rearm,
+                     (unsigned int)rx_log.joy_msg.joy_valid);
+          }
+          UART_Log(line);
+        }
       }
     }
     HAL_ADC_Stop(&hadc1);
@@ -476,14 +504,20 @@ void StartTaskEmergency(void *argument)
                (unsigned int)reason, (long)g_temp_degC);
       UART_Log(line);
 
-      /* Repeat CAN_G4_ESTOP every 20 ms while EMERGENCY remains latched (ICD v3.0 §4.2) */
+      /* Repeat CAN_G4_ESTOP every 20 ms while EMERGENCY remains latched (ICD v5.0 §4.2) */
       uint32_t next_tick = osKernelGetTickCount();
       while (g_emergency_active != 0U)
       {
         next_tick += MINIROVER_CAN_G4_ESTOP_CYCLE_TIME_MS;
         osDelayUntil(next_tick);
-        CAN_SendEstop(reason, 0U, estop_seq++);
+        if (g_emergency_active != 0U)
+        {
+          CAN_SendEstop(reason, 0U, estop_seq++);
+        }
       }
+
+      HAL_GPIO_WritePin(LD2_GPIO_Port, LD2_Pin, GPIO_PIN_RESET);
+      UART_Log("=== [EMERGENCY CLEARED] Rearmed via BTN2 (Start) ===\r\n");
     }
   }
   /* USER CODE END StartTaskEmergency */
@@ -756,10 +790,14 @@ static void CAN_SendEstop(uint8_t stop_reason, uint8_t hard_lock, uint8_t seq)
  */
 static void CAN_HandleRxFrame(const FDCAN_RxHeaderTypeDef *hdr, const uint8_t *data)
 {
-  static uint8_t diag_seq_init = 0U;
-  static uint8_t diag_prev_seq = 0U;
-  static uint8_t esp_seq_init  = 0U;
-  static uint8_t esp_prev_seq  = 0U;
+  static uint8_t  diag_seq_init    = 0U;
+  static uint8_t  diag_prev_seq    = 0U;
+  static uint8_t  esp_seq_init     = 0U;
+  static uint8_t  esp_prev_seq     = 0U;
+  static uint8_t  joy_seq_init     = 0U;
+  static uint8_t  joy_prev_seq     = 0U;
+  static uint32_t joy_last_tick    = 0U;
+  static uint8_t  joy_prev_rearm   = 0U;
 
   if (hdr->Identifier == MINIROVER_CAN_G4_DIAG_FRAME_ID)
   {
@@ -880,6 +918,96 @@ static void CAN_HandleRxFrame(const FDCAN_RxHeaderTypeDef *hdr, const uint8_t *d
     g_can_rx_log.esp_fresh = seq_fresh ? 1U : 0U;
     g_can_rx_log.esp_msg   = esp_msg;
     taskEXIT_CRITICAL();
+  }
+  else if (hdr->Identifier == MINIROVER_CAN_ESP32_JOYSTICK_FRAME_ID)
+  {
+    if (hdr->DataLength != FDCAN_DLC_BYTES_7)
+    {
+      CAN_IncErrCnt();
+      return;
+    }
+
+    uint8_t expected_crc = rover_crc8_can_compute(
+      (uint16_t)hdr->Identifier,
+      data,
+      MINIROVER_CAN_ESP32_JOYSTICK_LENGTH - 1U
+    );
+
+    if (expected_crc != data[MINIROVER_CAN_ESP32_JOYSTICK_LENGTH - 1U])
+    {
+      /* Bad CRC: discard frame without updating prev_seq or last_rx_tick */
+      CAN_IncErrCnt();
+      taskENTER_CRITICAL();
+      g_can_rx_log.crc_err_seen    = 1U;
+      g_can_rx_log.last_crc_err_id = (uint16_t)hdr->Identifier;
+      taskEXIT_CRITICAL();
+      return;
+    }
+
+    struct minirover_can_esp32_joystick_t joy_msg;
+    if (minirover_can_esp32_joystick_unpack(&joy_msg, data, MINIROVER_CAN_ESP32_JOYSTICK_LENGTH) != 0)
+    {
+      return;
+    }
+
+    uint32_t now_tick = osKernelGetTickCount();
+    bool seq_fresh = true;
+
+    /* Allow clean seq re-sync after > 120 ms ESP32 outage/reboot; reject duplicates otherwise */
+    if ((joy_seq_init == 0U) || ((now_tick - joy_last_tick) > ROVER_G0_WDG_TIMEOUT_MS))
+    {
+      joy_seq_init  = 1U;
+      joy_prev_seq  = joy_msg.seq_cnt;
+      joy_last_tick = now_tick;
+    }
+    else if (rover_seq_is_fresh(joy_msg.seq_cnt, joy_prev_seq))
+    {
+      joy_prev_seq  = joy_msg.seq_cnt;
+      joy_last_tick = now_tick;
+    }
+    else
+    {
+      seq_fresh = false;
+    }
+
+    if (seq_fresh)
+    {
+      taskENTER_CRITICAL();
+      g_can_rx_log.joy_seen         = 1U;
+      g_can_rx_log.joy_fresh        = 1U;
+      g_can_rx_log.joy_last_rx_tick = now_tick;
+      g_can_rx_log.joy_msg          = joy_msg;
+      taskEXIT_CRITICAL();
+
+      /* ICD v5.0 §8.3: wake T_G4_Emergency immediately on BTN1 (btn_estop = 1) */
+      if ((joy_msg.joy_valid != 0U) && (joy_msg.btn_estop != 0U) && (g_emergency_active == 0U))
+      {
+        (void)osThreadFlagsSet(T_G4_EmergencyHandle, EMERG_FLAG_BUTTON);
+      }
+
+      /*
+       * ICD v5.0 §6.4: Rearm from EMERGENCY on BTN2 (Start) rising edge when
+       * controller is valid, stick is centered, BTN1 is released, and thermal OK.
+       */
+      if ((g_emergency_active != 0U) &&
+          (joy_msg.joy_valid != 0U) &&
+          (joy_msg.btn_estop == 0U) &&
+          (joy_msg.joy_x == 0) &&
+          (joy_msg.joy_y == 0) &&
+          (g_thermal_state == MINIROVER_CAN_G4_DIAG_THERMAL_STATE_THERMAL_OK_CHOICE) &&
+          (joy_prev_rearm == 0U) && (joy_msg.btn_rearm != 0U))
+      {
+        g_emergency_active = 0U;
+      }
+
+      joy_prev_rearm = joy_msg.btn_rearm;
+    }
+    else
+    {
+      taskENTER_CRITICAL();
+      g_can_rx_log.joy_fresh = 0U;
+      taskEXIT_CRITICAL();
+    }
   }
 }
 

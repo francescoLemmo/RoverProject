@@ -32,7 +32,7 @@ void setup()
     delay(300);
 
     printf("\r\n==================================================\r\n");
-    printf(" MiniRover ESP32-S3 CAN-UART Gateway (ICD v3.0)\r\n");
+    printf(" MiniRover ESP32-S3 Gateway & BLE Host (ICD v5.0)\r\n");
     printf("==================================================\r\n");
 
     if (!gateway_start()) {
