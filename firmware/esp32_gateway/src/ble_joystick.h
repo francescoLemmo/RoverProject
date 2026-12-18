@@ -8,7 +8,7 @@
  *          real-time CAN <-> UART2 bridge remains completely isolated from
  *          BLE radio and GATT discovery overhead.
  *
- * @author  Team MiniRover (RTSA / EDC / AES)
+ * @author  Team ConFiG
  * @date    2026-12-17
  *
  * @note    Manually written module (not auto-generated).

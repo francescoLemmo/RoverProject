@@ -15,7 +15,7 @@
  *          - B8: Buttons 9..16 (0x08 = 'Start' -> BTN2 Rearm)
  *          - B9: Battery Strength (0..100 %)
  *
- * @author  Team MiniRover (RTSA / EDC / AES)
+ * @author  Team ConFiG
  * @date    2026-12-17
  *
  * @note    Manually written module (not auto-generated).
