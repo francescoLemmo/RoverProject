@@ -98,6 +98,8 @@ static volatile uint32_t g_tx_err_count     = 0U;
 static volatile uint8_t  g_emerg_active     = 0U;
 static volatile uint8_t  g_emerg_reason     = MINIROVER_CAN_H7_ESTOP_STOP_REASON_STOP_NONE_CHOICE;
 static volatile uint8_t  g_emerg_hard_lock  = 0U;
+static volatile uint32_t g_rearm_grace_until_ms = 0U;
+static uint8_t           g_act_cmd_seq      = 0U; /**< Shared 0x209 seq_cnt (T_H7_Emergency & T_H7_Supervisor) */
 
 static H7_Supervisor_Ctx_t g_sup_ctx;
 static H7_Supervisor_Out_t g_last_sup_out;
@@ -138,6 +140,7 @@ static void StartTask_H7_SDLog(void *argument);
 
 static bool bringup_mcp2515_with_selftest(void);
 static bool can_tx_with_crc(uint16_t can_id, uint8_t dlc, uint8_t *payload);
+static uint8_t next_act_cmd_seq(void);
 static void trigger_emergency(uint8_t reason, uint8_t hard_lock);
 
 /* Public entry point --------------------------------------------------------*/
@@ -293,6 +296,15 @@ static bool can_tx_with_crc(uint16_t can_id, uint8_t dlc, uint8_t *payload)
   return false;
 }
 
+static uint8_t next_act_cmd_seq(void)
+{
+  uint8_t seq;
+  taskENTER_CRITICAL();
+  seq = g_act_cmd_seq++;
+  taskEXIT_CRITICAL();
+  return seq;
+}
+
 static void trigger_emergency(uint8_t reason, uint8_t hard_lock)
 {
   if (g_emerg_reason == MINIROVER_CAN_H7_ESTOP_STOP_REASON_STOP_NONE_CHOICE)
@@ -323,7 +335,6 @@ static void StartTask_H7_Emergency(void *argument)
 {
   (void)argument;
   uint8_t estop_seq = 0U;
-  uint8_t act_seq   = 0U;
 
   for (;;)
   {
@@ -372,7 +383,7 @@ static void StartTask_H7_Emergency(void *argument)
       act_msg.v_ref         = 0;
       act_msg.w_ref         = 0;
       act_msg.enable_motors = 0U;
-      act_msg.seq_cnt       = act_seq++;
+      act_msg.seq_cnt       = next_act_cmd_seq();
       (void)minirover_can_h7_actuation_cmd_pack(buf, &act_msg, sizeof(buf));
       (void)can_tx_with_crc(MINIROVER_CAN_H7_ACTUATION_CMD_FRAME_ID, MINIROVER_CAN_H7_ACTUATION_CMD_LENGTH, buf);
     }
@@ -418,13 +429,20 @@ static void StartTask_H7_CAN_Rx(void *argument)
         break;
       }
 
-      H7_IngestResult_t ing = H7_State_IngestCanFrame(&frame, osKernelGetTickCount());
+      uint32_t rx_now = osKernelGetTickCount();
+      H7_IngestResult_t ing = H7_State_IngestCanFrame(&frame, rx_now);
       if (ing.accepted)
       {
         H7_LED_GREEN_TOG();
         if (ing.urgent_estop)
         {
-          trigger_emergency(ing.estop_reason, ing.estop_hard_lock);
+          bool in_rearm_grace = (frame.std_id == MINIROVER_CAN_G4_ESTOP_FRAME_ID) &&
+                                (ing.estop_hard_lock == 0U) &&
+                                ((int32_t)(rx_now - g_rearm_grace_until_ms) < 0);
+          if (!in_rearm_grace)
+          {
+            trigger_emergency(ing.estop_reason, ing.estop_hard_lock);
+          }
         }
       }
     }
@@ -502,7 +520,6 @@ static void StartTask_H7_Supervisor(void *argument)
 {
   (void)argument;
   uint8_t cons_seq = 0U;
-  uint8_t act_seq  = 0U;
 
   for (;;)
   {
@@ -580,6 +597,7 @@ static void StartTask_H7_Supervisor(void *argument)
     }
     else if (!out.emit_estop && g_emerg_active)
     {
+      g_rearm_grace_until_ms = now + H7_SUP_REARM_GRACE_MS;
       (void)osThreadFlagsSet(g_t_emergency, H7_FLAG_EMERG_CLEAR);
     }
 
@@ -631,7 +649,7 @@ static void StartTask_H7_Supervisor(void *argument)
       act.w_ref         = out.w_ref;
       act.enable_motors = out.enable_motors;
       act.smooth_brake  = out.smooth_brake;
-      act.seq_cnt       = act_seq++;
+      act.seq_cnt       = next_act_cmd_seq();
       (void)minirover_can_h7_actuation_cmd_pack(buf, &act, sizeof(buf));
       (void)can_tx_with_crc(MINIROVER_CAN_H7_ACTUATION_CMD_FRAME_ID, MINIROVER_CAN_H7_ACTUATION_CMD_LENGTH, buf);
     }

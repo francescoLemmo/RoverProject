@@ -199,9 +199,11 @@ static void test_estop_rearm_and_hard_lock(void)
   H7_Supervisor_Init(&ctx);
   H7_Supervisor_Step(&ctx, &in, &out);
 
-  /* BTN1 E-Stop -> EMERGENCY, hard_lock = 0 */
-  in.now_ms    = 120U;
-  in.btn_estop = 1U;
+  /* BTN1 E-Stop with concurrent G4 0x00A -> synchronized BTN2 Rearm must clear */
+  in.now_ms          = 120U;
+  in.btn_estop       = 1U;
+  in.g4_estop_active = 1U;
+  in.g4_estop_reason = MINIROVER_CAN_G4_ESTOP_STOP_REASON_STOP_USER_BUTTON_CHOICE;
   H7_Supervisor_Step(&ctx, &in, &out);
   ASSERT_EQ(out.sys_mode, MINIROVER_CAN_H7_CONSENSUS_SYS_MODE_SYS_MODE_EMERGENCY_CHOICE);
   ASSERT_EQ(out.emit_estop, 1U);
@@ -215,7 +217,7 @@ static void test_estop_rearm_and_hard_lock(void)
   H7_Supervisor_Step(&ctx, &in, &out);
   ASSERT_EQ(out.sys_mode, MINIROVER_CAN_H7_CONSENSUS_SYS_MODE_SYS_MODE_EMERGENCY_CHOICE);
 
-  /* Center stick + new rising edge BTN2 -> exits EMERGENCY cleanly */
+  /* Center stick + new rising edge BTN2 while G4 0x00A still lingers -> clears cleanly */
   in.now_ms    = 160U;
   in.btn_rearm = 0U;
   in.joy_y     = 0;
@@ -225,15 +227,22 @@ static void test_estop_rearm_and_hard_lock(void)
   H7_Supervisor_Step(&ctx, &in, &out);
   ASSERT_EQ(out.sys_mode, MINIROVER_CAN_H7_CONSENSUS_SYS_MODE_SYS_MODE_NORMAL_CHOICE);
 
+  /* Stale 0x00A inside 60 ms grace window must NOT re-trigger EMERGENCY */
+  in.now_ms    = 200U;
+  in.btn_rearm = 0U;
+  H7_Supervisor_Step(&ctx, &in, &out);
+  ASSERT_EQ(out.sys_mode, MINIROVER_CAN_H7_CONSENSUS_SYS_MODE_SYS_MODE_NORMAL_CHOICE);
+  in.g4_estop_active = 0U;
+
   /* Critical battery -> hard_lock = 1, BTN2 cannot clear it */
-  in.now_ms       = 200U;
+  in.now_ms       = 300U;
   in.btn_rearm    = 0U;
   in.h7_vbat_crit = 1U;
   H7_Supervisor_Step(&ctx, &in, &out);
   ASSERT_EQ(out.hard_lock, 1U);
   ASSERT_EQ(out.stop_reason, MINIROVER_CAN_H7_ESTOP_STOP_REASON_STOP_BATTERY_CRIT_CHOICE);
 
-  in.now_ms       = 220U;
+  in.now_ms       = 320U;
   in.h7_vbat_crit = 0U;
   in.btn_rearm    = 1U;
   H7_Supervisor_Step(&ctx, &in, &out);

@@ -41,9 +41,13 @@ static uint32_t         g_log_dropped = 0U;
 
 /* Private helpers -----------------------------------------------------------*/
 
-static bool rx_meta_accept(H7_RxMeta_t *meta, uint8_t new_seq, uint32_t now_ms)
+static bool rx_meta_accept(H7_RxMeta_t *meta,
+                           uint8_t new_seq,
+                           uint32_t now_ms,
+                           uint32_t resync_ms)
 {
-  if (!meta->valid)
+  /* Initial sync or clean re-sync after peer outage/reboot (aligned with G4) */
+  if (!meta->valid || ((uint32_t)(now_ms - meta->last_rx_tick) > resync_ms))
   {
     meta->valid        = true;
     meta->prev_seq     = new_seq;
@@ -141,7 +145,7 @@ H7_IngestResult_t H7_State_IngestCanFrame(const MCP2515_Frame_t *frame, uint32_t
       {
         struct minirover_can_g4_estop_t msg;
         if ((minirover_can_g4_estop_unpack(&msg, frame->data, frame->dlc) == 0) &&
-            rx_meta_accept(&g_state.g4_estop_meta, msg.seq_cnt, now_ms))
+            rx_meta_accept(&g_state.g4_estop_meta, msg.seq_cnt, now_ms, ROVER_G0_WDG_TIMEOUT_MS))
         {
           g_state.g4_estop    = msg;
           res.accepted        = true;
@@ -161,7 +165,7 @@ H7_IngestResult_t H7_State_IngestCanFrame(const MCP2515_Frame_t *frame, uint32_t
       {
         struct minirover_can_g4_consensus_t msg;
         if ((minirover_can_g4_consensus_unpack(&msg, frame->data, frame->dlc) == 0) &&
-            rx_meta_accept(&g_state.g4_cons_meta, msg.seq_cnt, now_ms))
+            rx_meta_accept(&g_state.g4_cons_meta, msg.seq_cnt, now_ms, ROVER_G0_WDG_TIMEOUT_MS))
         {
           g_state.g4_cons = msg;
           res.accepted    = true;
@@ -178,7 +182,7 @@ H7_IngestResult_t H7_State_IngestCanFrame(const MCP2515_Frame_t *frame, uint32_t
       {
         struct minirover_can_g4_actuation_cmd_t msg;
         if ((minirover_can_g4_actuation_cmd_unpack(&msg, frame->data, frame->dlc) == 0) &&
-            rx_meta_accept(&g_state.g4_act_meta, msg.seq_cnt, now_ms))
+            rx_meta_accept(&g_state.g4_act_meta, msg.seq_cnt, now_ms, ROVER_G0_WDG_TIMEOUT_MS))
         {
           g_state.g4_act = msg;
           res.accepted   = true;
@@ -195,7 +199,7 @@ H7_IngestResult_t H7_State_IngestCanFrame(const MCP2515_Frame_t *frame, uint32_t
       {
         struct minirover_can_g0_odom_t msg;
         if ((minirover_can_g0_odom_unpack(&msg, frame->data, frame->dlc) == 0) &&
-            rx_meta_accept(&g_state.g0_odom_meta, msg.seq_cnt, now_ms))
+            rx_meta_accept(&g_state.g0_odom_meta, msg.seq_cnt, now_ms, ROVER_G0_WDG_TIMEOUT_MS))
         {
           g_state.g0_odom = msg;
           res.accepted    = true;
@@ -212,7 +216,7 @@ H7_IngestResult_t H7_State_IngestCanFrame(const MCP2515_Frame_t *frame, uint32_t
       {
         struct minirover_can_g0_imu_t msg;
         if ((minirover_can_g0_imu_unpack(&msg, frame->data, frame->dlc) == 0) &&
-            rx_meta_accept(&g_state.g0_imu_meta, msg.seq_cnt, now_ms))
+            rx_meta_accept(&g_state.g0_imu_meta, msg.seq_cnt, now_ms, H7_TIMEOUT_G0_IMU_MS))
         {
           g_state.g0_imu = msg;
           res.accepted   = true;
@@ -229,7 +233,7 @@ H7_IngestResult_t H7_State_IngestCanFrame(const MCP2515_Frame_t *frame, uint32_t
       {
         struct minirover_can_g0_pose_t msg;
         if ((minirover_can_g0_pose_unpack(&msg, frame->data, frame->dlc) == 0) &&
-            rx_meta_accept(&g_state.g0_pose_meta, msg.seq_cnt, now_ms))
+            rx_meta_accept(&g_state.g0_pose_meta, msg.seq_cnt, now_ms, H7_TIMEOUT_G0_POSE_MS))
         {
           g_state.g0_pose = msg;
           res.accepted    = true;
@@ -246,11 +250,11 @@ H7_IngestResult_t H7_State_IngestCanFrame(const MCP2515_Frame_t *frame, uint32_t
       {
         struct minirover_can_esp32_joystick_t msg;
         if ((minirover_can_esp32_joystick_unpack(&msg, frame->data, frame->dlc) == 0) &&
-            rx_meta_accept(&g_state.joy_meta, msg.seq_cnt, now_ms))
+            rx_meta_accept(&g_state.joy_meta, msg.seq_cnt, now_ms, ROVER_G0_WDG_TIMEOUT_MS))
         {
           g_state.joy  = msg;
           res.accepted = true;
-          if (msg.btn_estop != 0U)
+          if ((msg.joy_valid != 0U) && (msg.btn_estop != 0U))
           {
             res.urgent_estop    = true;
             res.estop_reason    = MINIROVER_CAN_H7_ESTOP_STOP_REASON_STOP_USER_BUTTON_CHOICE;
@@ -269,7 +273,7 @@ H7_IngestResult_t H7_State_IngestCanFrame(const MCP2515_Frame_t *frame, uint32_t
       {
         struct minirover_can_g4_sonars_t msg;
         if ((minirover_can_g4_sonars_unpack(&msg, frame->data, frame->dlc) == 0) &&
-            rx_meta_accept(&g_state.sonars_meta, msg.seq_cnt, now_ms))
+            rx_meta_accept(&g_state.sonars_meta, msg.seq_cnt, now_ms, ROVER_G0_WDG_TIMEOUT_MS))
         {
           g_state.sonars = msg;
           res.accepted   = true;
@@ -286,7 +290,7 @@ H7_IngestResult_t H7_State_IngestCanFrame(const MCP2515_Frame_t *frame, uint32_t
       {
         struct minirover_can_g4_diag_t msg;
         if ((minirover_can_g4_diag_unpack(&msg, frame->data, frame->dlc) == 0) &&
-            rx_meta_accept(&g_state.g4_diag_meta, msg.seq_cnt, now_ms))
+            rx_meta_accept(&g_state.g4_diag_meta, msg.seq_cnt, now_ms, H7_TIMEOUT_G4_DIAG_MS))
         {
           g_state.g4_diag = msg;
           res.accepted    = true;
@@ -303,7 +307,7 @@ H7_IngestResult_t H7_State_IngestCanFrame(const MCP2515_Frame_t *frame, uint32_t
       {
         struct minirover_can_esp32_diag_t msg;
         if ((minirover_can_esp32_diag_unpack(&msg, frame->data, frame->dlc) == 0) &&
-            rx_meta_accept(&g_state.esp_diag_meta, msg.seq_cnt, now_ms))
+            rx_meta_accept(&g_state.esp_diag_meta, msg.seq_cnt, now_ms, H7_TIMEOUT_ESP_DIAG_MS))
         {
           g_state.esp_diag = msg;
           res.accepted     = true;

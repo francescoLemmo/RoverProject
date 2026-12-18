@@ -46,6 +46,7 @@ extern "C" {
 #define H7_SUP_REVERSE_EVADE_MMS      (-120)   /**< ToF < 15 cm reverse speed [mm/s] */
 #define H7_SUP_DEG_AUTO_RECOVER_MS    (3000U)  /**< Reversible degraded recovery time [ms] */
 #define H7_SUP_PARTNER_RECOVER_MS     (1000U)  /**< Partner healthy dwell before BTN2 [ms] */
+#define H7_SUP_REARM_GRACE_MS         (60U)    /**< Grace window for G4 0x00A to stop on BTN2 [ms] */
 
 /* Exported types (1:1 with models_aes/h7_supervisor_init_bus.m) -------------*/
 
@@ -155,11 +156,13 @@ typedef struct {
   uint8_t  evade_cmd;             /**< 0=none, CMD_EVADE_LEFT or CMD_EVADE_RIGHT */
   uint32_t evade_start_tick;
 
-  /* Recovery dwell timers (§6.4) */
+  /* Recovery dwell & Rearm grace timers (§6.4) */
   uint32_t deg_clear_start_ms;
   uint8_t  deg_clear_timing;
   uint32_t partner_ok_start_ms;
   uint8_t  partner_ok_timing;
+  uint32_t rearm_grace_until_ms;
+  uint8_t  rearm_grace_active;
 } H7_Supervisor_Ctx_t;
 
 /* Exported functions --------------------------------------------------------*/

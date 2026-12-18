@@ -170,12 +170,31 @@ void H7_Supervisor_Step(H7_Supervisor_Ctx_t *ctx,
   /* --- 2. Evaluate Category B critical faults (§7) --- */
   uint8_t crit_reason    = STOP_NONE;
   uint8_t crit_hard_lock = 0U;
+  bool joy_ok            = (in->joy_fresh != 0U) && (in->joy_valid != 0U);
+  bool btn_estop_active  = joy_ok && (in->btn_estop != 0U);
 
-  if (in->btn_estop != 0U)
+  /* Expire Rearm grace window once G4 has had time to stop repeating 0x00A */
+  if (ctx->rearm_grace_active && ((int32_t)(in->now_ms - ctx->rearm_grace_until_ms) >= 0))
+  {
+    ctx->rearm_grace_active = 0U;
+  }
+
+  /* Allow synchronized BTN2 Rearm to clear a soft (non-hard_lock) 0x00A
+   * still lingering in H7's 60 ms freshness window on the same cycle. */
+  bool soft_g4_estop_clearable = (ctx->sys_mode == MODE_EMERGENCY) &&
+                                 (ctx->hard_lock == 0U) &&
+                                 (in->g4_estop_hard_lock == 0U) &&
+                                 (in->g4_estop_reason != STOP_THERMAL_CRIT) &&
+                                 rover_stopped && joy_ok && stick_centered &&
+                                 !btn_estop_active && btn_rearm_rising;
+  bool ignore_soft_g4_estop    = ((in->g4_estop_hard_lock == 0U) && ctx->rearm_grace_active) ||
+                                 soft_g4_estop_clearable;
+
+  if (btn_estop_active)
   {
     crit_reason = STOP_USER_BTN;
   }
-  else if (in->g4_estop_active != 0U)
+  else if ((in->g4_estop_active != 0U) && !ignore_soft_g4_estop)
   {
     /* E-Stop frames remain ALWAYS effective even if G4 isolated (§6.2.4) */
     crit_reason    = (in->g4_estop_reason != STOP_NONE) ? in->g4_estop_reason : STOP_USER_BTN;
@@ -229,7 +248,6 @@ void H7_Supervisor_Step(H7_Supervisor_Ctx_t *ctx,
   {
     fault_mask |= FM_G0_ESP_LOST;
   }
-  bool joy_ok = (in->joy_fresh != 0U) && (in->joy_valid != 0U);
   if (!joy_ok)
   {
     fault_mask |= FM_JOY_LOST;
@@ -398,8 +416,10 @@ void H7_Supervisor_Step(H7_Supervisor_Ctx_t *ctx,
         /* Exit EMERGENCY only if !hard_lock, stopped, joy_valid, centered, BTN2 (§6.4) */
         if ((ctx->hard_lock == 0U) && rover_stopped && joy_ok && stick_centered && btn_rearm_rising)
         {
-          ctx->stop_reason = STOP_NONE;
-          ctx->sys_mode    = (deg_fault_cnt > 0U) ? MODE_DEGRADED : MODE_NORMAL;
+          ctx->stop_reason          = STOP_NONE;
+          ctx->sys_mode             = (deg_fault_cnt > 0U) ? MODE_DEGRADED : MODE_NORMAL;
+          ctx->rearm_grace_active   = 1U;
+          ctx->rearm_grace_until_ms = in->now_ms + H7_SUP_REARM_GRACE_MS;
         }
         break;
 
