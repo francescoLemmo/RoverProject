@@ -48,7 +48,7 @@
 
 ### Persona C (`common/` + `H7` + RTSA)
 - [x] Unificato `firmware/common/` su `main` (`rover_protocol.h`, `minirover.c/.h` da `minirover.dbc` V5.0, `rover_crc8.c/.h`, `uart_bridge.c/.h`), aggiunti `tests/unit_protocol/`, `Doxyfile` e `tools/export_deliverables.py`.
-- [ ] **H7 Bring-up + CAN:** creare progetto `firmware/stm32h7_supervisor/` partendo da `reference_st/STSW-ROBKIT1-1/Projects/Robkit_Control`, isolare `J1` (`UART4` off, `PE15` High-Z), riconfigurare **`SPI5`** (8-bit, `/32` ≈ `4.3 MHz`, `NSSPMode = DISABLE`), scrivere driver **`MCP2515`** (`HW-184`, quarzo `8 MHz`, `CNF1=0x00, CNF2=0xAC, CNF3=0x03`, EXTI libera `PE3`/`PE10`/`PB1`) e validare ping-pong CAN con `G4`/`ESP32-S3` (`0x519` ↔ `0x50A`/`0x513`/`0x412`).
+- [ ] **H7 Bring-up + CAN:** progetto `firmware/stm32h7_supervisor/` scaffolded e compilato (`J1` isolato, `SPI5` 8-bit `/32` ≈ `4.3 MHz`, `NSSPMode = DISABLE`, driver **`MCP2515`** 8 MHz `CNF1=0x00, CNF2=0xAC, CNF3=0x03`, `INT` su **`PB1` Pin 15 / `EXTI1`**, self-test loopback + `T_H7_CAN_Rx` + `T_H7_Health` `0x519`); validare a banco il loopback e poi il ping-pong CAN con `G4`/`ESP32-S3` (`0x519` ↔ `0x50A`/`0x513`/`0x412`).
 - [ ] **M6 (`H7`):** integrare task FreeRTOS (`T_H7_MEMS` 20 ms `LIS2MDL + LSM6DSV16BX + MotionEC` → `0x311`; `T_H7_ToF_Percep` 50 ms `VL53L8CX` 8×8 3 zone + Cliff 25 cm → `0x419`; `T_H7_Health` 100 ms `VBAT` → `0x519`).
 - [ ] **M7–M8:** modellare **`H7_Supervisor` in MATLAB/Stateflow** (Embedded Coder), script **RTA / schedulabilità** e misure WCET/Trace (`RTSA_STUB_MODE`).
 
@@ -68,6 +68,6 @@
 ## 4. Promemoria Tecnici Obbligatori (Zero danni!)
 
 1. **5 V → 3.3 V su `ESP32-S3`:** l'`ESP32-S3` **NON è 5V-tolerant** → partitore **`1 kΩ + 2 kΩ`** tra `WCMCU-2551 RXD` e **`GPIO5`** (`TWAI_RX`).
-2. **Quarzo `8.000 MHz` su `HW-184` (`H7`):** configurare `MCP2515` per **8 MHz** (`CNF1=0x00, CNF2=0xAC, CNF3=0x03`, 250 kbps, SP 75%), `SPI5` a **8-bit / ~4.3 MHz**, level shifter/partitore su `MISO` (`PJ11`) e `INT`, e isolare `J1` (`UART4` off, `PE15` High-Z).
+2. **Quarzo `8.000 MHz` su `HW-184` (`H7`):** configurare `MCP2515` per **8 MHz** (`CNF1=0x00, CNF2=0xAC, CNF3=0x03`, 250 kbps, SP 75%), `SPI5` a **8-bit / ~4.3 MHz**, `INT` su **`PB1` (`GPIO40` Pin 15, `EXTI1`)**, level shifter/partitore `1 kΩ + 2 kΩ` su `MISO` (`PJ11`) e `INT` (`PB1`), e isolare `J1` (`UART4` off, `PE15` High-Z).
 3. **Un solo riferimento per tutti:** [`docs/ICD_MiniRover_V5.md`](./ICD_MiniRover_V5.md) + [`docs/minirover.dbc`](./minirover.dbc). Non modificare mai file dentro `reference_st/`.
 4. **Header GPLv2 + Doxygen:** usare `docs/template_header.h` all'inizio di ogni nuovo file `.c`/`.h`.
