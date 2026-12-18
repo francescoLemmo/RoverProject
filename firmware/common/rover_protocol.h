@@ -88,7 +88,8 @@ extern "C" {
 #define ROVER_VBAT_LOW_DV             (66U)    /**< Battery low derating threshold (6.6 V) [0.1 V] */
 #define ROVER_VBAT_RECOVER_DV         (69U)    /**< Battery recovery hysteresis (6.9 V) [0.1 V] */
 #define ROVER_VBAT_CRIT_DV            (60U)    /**< Battery critical cut-off (6.0 V) [0.1 V] */
-#define ROVER_VBAT_LOW_DUR_MS         (2000U)  /**< Continuous duration below V_low [ms] */
+#define ROVER_VBAT_LOW_DUR_MS         (1000U)  /**< Continuous duration below V_low (10 * 100 ms) [ms] */
+#define ROVER_VBAT_CRIT_DUR_MS        (300U)   /**< Glitch filter below V_crit (3 * 100 ms) [ms] */
 
 #define ROVER_JOY_DEADZONE            (50)     /**< Joystick central deadzone (+/-5% of 1000) */
 #define ROVER_DEGRADED_SPEED_PCT      (50U)    /**< Single-fault degraded speed limit (REQ-OBB-17) [%] */

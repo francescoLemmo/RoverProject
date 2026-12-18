@@ -1,12 +1,19 @@
 /**
  * @file    app_freertos.c
- * @brief   FreeRTOS bring-up tasks for STM32H725IGT6 primary supervisor
- *          (ICD v5.0 section 8.2): T_H7_CAN_Rx (EXTI1 PB1) and T_H7_Health
- *          (100 ms base, 200 ms CAN_H7_DIAG 0x519 TX, 1 Hz VCP diagnostics).
+ * @brief   Full 7-task FreeRTOS architecture for STM32H725IGT6 Primary
+ *          Supervisor (ICD v5.0 section 8.2):
+ *            7: T_H7_Emergency  (sporadic, D=10 ms, 0x009 immediate + 20 ms repeat)
+ *            6: T_H7_CAN_Rx     (EXTI1 PB1, D=10 ms, decodes all 10 RX CAN IDs)
+ *            5: T_H7_MEMS       (T=20 ms, D=15 ms, 0x311 @ 25 Hz -> unblocks Supervisor)
+ *            4: T_H7_Supervisor (event-driven by MEMS, D=20 ms, 0x109 + 0x209)
+ *            3: T_H7_ToF_Percep (T=50 ms, D=50 ms, 0x419)
+ *            2: T_H7_Health     (T=100 ms, VBAT 1.0 s low / 0.3 s crit, 0x519 @ 200 ms)
+ *            1: T_H7_SDLog      (T=200 ms, ring-buffer logger, safe-suspend in EMERGENCY)
  * @author  Team ConFiG
- * @date    2026-12-17
+ * @date    2026-12-18
  *
  * @note    Manually written module (not auto-generated).
+ *          Supports #ifdef RTSA_STUB_MODE and DWT->CYCCNT WCET instrumentation.
  *
  * @copyright
  * This program is free software; you can redistribute it and/or modify
@@ -32,38 +39,48 @@
 #include "spi.h"
 #include "adc.h"
 #include "mcp2515.h"
+#include "h7_state.h"
+#include "h7_supervisor_sf.h"
+#include "rtsa_trace.h"
 #include "rover_protocol.h"
 
 /* Private defines -----------------------------------------------------------*/
-#define H7_HEALTH_PERIOD_MS       (100U)   /**< T_H7_Health base period (ICD v5.0 §8.2) [ms] */
+#define H7_MEMS_PERIOD_MS         (20U)    /**< T_H7_MEMS 50 Hz producer (ICD v5.0 §8.2) */
+#define H7_TOF_PERIOD_MS          (50U)    /**< T_H7_ToF_Percep period [ms] */
+#define H7_HEALTH_PERIOD_MS       (100U)   /**< T_H7_Health base period [ms] */
+#define H7_SDLOG_PERIOD_MS        (200U)   /**< T_H7_SDLog period [ms] */
+#define H7_ESTOP_REPEAT_MS        (20U)    /**< 0x009 repeat while EMERGENCY active (§4.2) */
+
 #define H7_DIAG_TX_DIVIDER        (2U)     /**< 2 * 100 ms = 200 ms -> 0x519 CAN_H7_DIAG */
 #define H7_VCP_LOG_DIVIDER        (10U)    /**< 10 * 100 ms = 1000 ms VCP status line */
-#define H7_CAN_RX_FLAG_IRQ        (1U << 0)/**< Thread flag set by PB1 EXTI1 ISR */
-#define H7_CAN_RX_FALLBACK_MS     (50U)    /**< Safety poll timeout in case INT stayed LOW */
 
-/* Private types -------------------------------------------------------------*/
+#define H7_VBAT_LOW_CYCLES        (ROVER_VBAT_LOW_DUR_MS / H7_HEALTH_PERIOD_MS)  /**< 10 * 100 ms = 1.0 s */
+#define H7_VBAT_CRIT_CYCLES       (ROVER_VBAT_CRIT_DUR_MS / H7_HEALTH_PERIOD_MS) /**< 3 * 100 ms = 0.3 s */
 
-/** @brief Lightweight sequence-counter tracker for a single CAN ID. */
-typedef struct {
-  bool     initialized;
-  uint8_t  prev_seq;
-  uint32_t rx_count;
-  uint32_t last_tick_ms;
-} SeqTracker_t;
+/* Thread notification flags */
+#define H7_FLAG_CAN_RX_IRQ        (1U << 0)
+#define H7_FLAG_MEMS_READY        (1U << 0)
+#define H7_FLAG_EMERG_TRIGGER     (1U << 0)
+#define H7_FLAG_EMERG_CLEAR       (1U << 1)
 
-/** @brief Snapshot of latest verified CAN RX frames for 1 Hz VCP logging. */
-typedef struct {
-  uint32_t                          total_rx_ok;
-  uint32_t                          total_crc_err;
-  uint32_t                          total_seq_err;
-  uint16_t                          last_rx_id;
-  SeqTracker_t                      g4_diag_seq;
-  struct minirover_can_g4_diag_t    g4_diag;
-  SeqTracker_t                      esp32_diag_seq;
-  struct minirover_can_esp32_diag_t esp32_diag;
-  SeqTracker_t                      g4_sonars_seq;
-  struct minirover_can_g4_sonars_t  g4_sonars;
-} H7CanSnapshot_t;
+/* System mode EventGroup flags (safe-point suspend for T_H7_SDLog, §8) */
+#define H7_EV_LOG_ALLOWED         (1U << 0)
+
+#define H7_CAN_RX_FALLBACK_MS     (50U)
+#define H7_SUP_FALLBACK_MS        (40U)
+
+#ifdef RTSA_STUB_MODE
+#define WCET_STUB_EMERGENCY_US    (150U)
+#define WCET_STUB_CAN_RX_US       (300U)
+#define WCET_STUB_MEMS_US         (800U)
+#define WCET_STUB_SUPERVISOR_US   (600U)
+#define WCET_STUB_TOF_US          (1200U)
+#define WCET_STUB_HEALTH_US       (250U)
+#define WCET_STUB_SDLOG_US        (400U)
+#endif
+
+/* Global WCET statistics array ----------------------------------------------*/
+volatile H7_WcetStat_t g_h7_wcet[H7_TASK_COUNT] = {0};
 
 /* Private variables ---------------------------------------------------------*/
 static MCP2515_Handle_t g_mcp2515 = {
@@ -73,61 +90,98 @@ static MCP2515_Handle_t g_mcp2515 = {
   .spi_timeout_ms = 20U
 };
 
-static volatile uint32_t g_exti1_irq_count = 0U;
-static volatile bool     g_mcp_online      = false;
-static volatile uint8_t  g_can_err_cnt     = 0U;
-static volatile uint32_t g_tx_ok_count     = 0U;
-static volatile uint32_t g_tx_err_count    = 0U;
-static H7CanSnapshot_t   g_can_snap        = {0};
+static volatile uint32_t g_exti1_irq_count  = 0U;
+static volatile bool     g_mcp_online       = false;
+static volatile uint32_t g_tx_ok_count      = 0U;
+static volatile uint32_t g_tx_err_count     = 0U;
 
-static osMutexId_t  g_spi5_mutex   = NULL;
-static osThreadId_t g_can_rx_task  = NULL;
-static osThreadId_t g_health_task  = NULL;
+static volatile uint8_t  g_emerg_active     = 0U;
+static volatile uint8_t  g_emerg_reason     = MINIROVER_CAN_H7_ESTOP_STOP_REASON_STOP_NONE_CHOICE;
+static volatile uint8_t  g_emerg_hard_lock  = 0U;
+
+static H7_Supervisor_Ctx_t g_sup_ctx;
+static H7_Supervisor_Out_t g_last_sup_out;
+
+/* RTOS handles */
+static osMutexId_t      g_spi5_mutex   = NULL;
+static osEventFlagsId_t g_mode_events  = NULL;
+static osThreadId_t     g_t_emergency  = NULL;
+static osThreadId_t     g_t_can_rx     = NULL;
+static osThreadId_t     g_t_mems       = NULL;
+static osThreadId_t     g_t_supervisor = NULL;
+static osThreadId_t     g_t_tof        = NULL;
+static osThreadId_t     g_t_health     = NULL;
+static osThreadId_t     g_t_sdlog      = NULL;
 
 static const osMutexAttr_t g_spi5_mutex_attr = {
   .name      = "SPI5_MCP2515_Mtx",
   .attr_bits = osMutexPrioInherit
 };
 
-static const osThreadAttr_t g_can_rx_attr = {
-  .name       = "T_H7_CAN_Rx",
-  .priority   = (osPriority_t)osPriorityHigh,
-  .stack_size = 512U * 4U
-};
-
-static const osThreadAttr_t g_health_attr = {
-  .name       = "T_H7_Health",
-  .priority   = (osPriority_t)osPriorityBelowNormal,
-  .stack_size = 512U * 4U
-};
+/* Deadline Monotonic priorities matching ICD v5.0 section 8.2 (prio 7 -> 1) */
+static const osThreadAttr_t g_attr_emergency  = { .name = "T_H7_Emergency",  .priority = (osPriority_t)osPriorityRealtime,    .stack_size = 384U * 4U };
+static const osThreadAttr_t g_attr_can_rx     = { .name = "T_H7_CAN_Rx",     .priority = (osPriority_t)osPriorityHigh,        .stack_size = 512U * 4U };
+static const osThreadAttr_t g_attr_mems       = { .name = "T_H7_MEMS",       .priority = (osPriority_t)osPriorityAboveNormal, .stack_size = 512U * 4U };
+static const osThreadAttr_t g_attr_supervisor = { .name = "T_H7_Supervisor", .priority = (osPriority_t)osPriorityNormal,      .stack_size = 512U * 4U };
+static const osThreadAttr_t g_attr_tof        = { .name = "T_H7_ToF_Percep", .priority = (osPriority_t)osPriorityBelowNormal, .stack_size = 512U * 4U };
+static const osThreadAttr_t g_attr_health     = { .name = "T_H7_Health",     .priority = (osPriority_t)osPriorityLow3,        .stack_size = 512U * 4U };
+static const osThreadAttr_t g_attr_sdlog      = { .name = "T_H7_SDLog",      .priority = (osPriority_t)osPriorityLow,         .stack_size = 384U * 4U };
 
 /* Private function prototypes -----------------------------------------------*/
+static void StartTask_H7_Emergency(void *argument);
 static void StartTask_H7_CAN_Rx(void *argument);
+static void StartTask_H7_MEMS(void *argument);
+static void StartTask_H7_Supervisor(void *argument);
+static void StartTask_H7_ToF_Percep(void *argument);
 static void StartTask_H7_Health(void *argument);
-static bool seq_accept(SeqTracker_t *trk, uint8_t new_seq, uint32_t now_ms);
-static void process_rx_frame(const MCP2515_Frame_t *frame, uint32_t now_ms);
-static bool bringup_mcp2515_with_selftest(void);
+static void StartTask_H7_SDLog(void *argument);
 
-/* Public entry points -------------------------------------------------------*/
+static bool bringup_mcp2515_with_selftest(void);
+static bool can_tx_with_crc(uint16_t can_id, uint8_t dlc, uint8_t *payload);
+static void trigger_emergency(uint8_t reason, uint8_t hard_lock);
+
+/* Public entry point --------------------------------------------------------*/
 
 /**
- * @brief Run startup MCP2515 loopback self-test and create FreeRTOS objects.
+ * @brief Initialize DWT cycle counter, Global State, MCP2515, and all 7 tasks.
  */
 void MX_FREERTOS_Init(void)
 {
+  RTSA_DwtInit();
+  H7_State_Init();
+  H7_Supervisor_Init(&g_sup_ctx);
+  memset(&g_last_sup_out, 0, sizeof(g_last_sup_out));
+
   printf("\r\n====================================================\r\n");
-  printf("[H7] STM32H725IGT6 Supervisor Bring-up (ICD v5.0)\r\n");
+  printf("[H7] STM32H725IGT6 Primary Supervisor (ICD v5.0)\r\n");
   printf("[H7] SPI5: PJ10(19) PJ11(21) PK0(23) CS=PD10(24)\r\n");
   printf("[H7] INT : PB1(15) EXTI1  | J1 UART4/PE15: High-Z\r\n");
+#ifdef RTSA_STUB_MODE
+  printf("[H7] Build mode: RTSA_STUB_MODE enabled\r\n");
+#endif
   printf("====================================================\r\n");
 
   g_mcp_online = bringup_mcp2515_with_selftest();
 
   g_spi5_mutex  = osMutexNew(&g_spi5_mutex_attr);
-  g_can_rx_task = osThreadNew(StartTask_H7_CAN_Rx, NULL, &g_can_rx_attr);
-  g_health_task = osThreadNew(StartTask_H7_Health, NULL, &g_health_attr);
+  g_mode_events = osEventFlagsNew(NULL);
+  if (g_mode_events != NULL)
+  {
+    (void)osEventFlagsSet(g_mode_events, H7_EV_LOG_ALLOWED);
+  }
 
-  if ((g_spi5_mutex == NULL) || (g_can_rx_task == NULL) || (g_health_task == NULL))
+  g_t_emergency  = osThreadNew(StartTask_H7_Emergency,  NULL, &g_attr_emergency);
+  g_t_can_rx     = osThreadNew(StartTask_H7_CAN_Rx,     NULL, &g_attr_can_rx);
+  g_t_mems       = osThreadNew(StartTask_H7_MEMS,       NULL, &g_attr_mems);
+  g_t_supervisor = osThreadNew(StartTask_H7_Supervisor, NULL, &g_attr_supervisor);
+  g_t_tof        = osThreadNew(StartTask_H7_ToF_Percep, NULL, &g_attr_tof);
+  g_t_health     = osThreadNew(StartTask_H7_Health,     NULL, &g_attr_health);
+  g_t_sdlog      = osThreadNew(StartTask_H7_SDLog,      NULL, &g_attr_sdlog);
+
+  if ((g_spi5_mutex == NULL) || (g_mode_events == NULL) ||
+      (g_t_emergency == NULL) || (g_t_can_rx == NULL) ||
+      (g_t_mems == NULL) || (g_t_supervisor == NULL) ||
+      (g_t_tof == NULL) || (g_t_health == NULL) || (g_t_sdlog == NULL))
   {
     Error_Handler();
   }
@@ -135,18 +189,14 @@ void MX_FREERTOS_Init(void)
 
 /* EXTI Callback -------------------------------------------------------------*/
 
-/**
- * @brief HAL GPIO EXTI callback for PB1 (HW-184 MCP2515 active-LOW INT).
- * @param GPIO_Pin Triggered GPIO pin mask.
- */
 void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin)
 {
   if (GPIO_Pin == PB1_CAN_INT_Pin)
   {
     g_exti1_irq_count++;
-    if (g_can_rx_task != NULL)
+    if (g_t_can_rx != NULL)
     {
-      (void)osThreadFlagsSet(g_can_rx_task, H7_CAN_RX_FLAG_IRQ);
+      (void)osThreadFlagsSet(g_t_can_rx, H7_FLAG_CAN_RX_IRQ);
     }
   }
 }
@@ -173,7 +223,7 @@ void vApplicationMallocFailedHook(void)
   }
 }
 
-/* Private helper implementations --------------------------------------------*/
+/* Private helpers -----------------------------------------------------------*/
 
 static bool bringup_mcp2515_with_selftest(void)
 {
@@ -210,118 +260,130 @@ static bool bringup_mcp2515_with_selftest(void)
   return true;
 }
 
-static bool seq_accept(SeqTracker_t *trk, uint8_t new_seq, uint32_t now_ms)
+static bool can_tx_with_crc(uint16_t can_id, uint8_t dlc, uint8_t *payload)
 {
-  if (!trk->initialized)
+  MCP2515_Frame_t frame = {0};
+  MCP2515_Status_t ret;
+
+  if (!g_mcp_online || (dlc < 2U) || (dlc > CAN_MAX_DLC))
   {
-    trk->initialized  = true;
-    trk->prev_seq     = new_seq;
-    trk->last_tick_ms = now_ms;
-    trk->rx_count++;
+    return false;
+  }
+
+  payload[dlc - 1U] = rover_crc8_can_compute(can_id, payload, (uint8_t)(dlc - 1U));
+  frame.std_id = can_id;
+  frame.dlc    = dlc;
+  memcpy(frame.data, payload, dlc);
+
+  if (osMutexAcquire(g_spi5_mutex, 15U) != osOK)
+  {
+    return false;
+  }
+  ret = MCP2515_SendFrame(&g_mcp2515, &frame);
+  (void)osMutexRelease(g_spi5_mutex);
+
+  if (ret == MCP2515_OK)
+  {
+    g_tx_ok_count++;
     return true;
   }
 
-  if (rover_seq_is_fresh(new_seq, trk->prev_seq))
-  {
-    trk->prev_seq     = new_seq;
-    trk->last_tick_ms = now_ms;
-    trk->rx_count++;
-    return true;
-  }
-
+  g_tx_err_count++;
+  H7_State_IncCanErr();
   return false;
 }
 
-static void process_rx_frame(const MCP2515_Frame_t *frame, uint32_t now_ms)
+static void trigger_emergency(uint8_t reason, uint8_t hard_lock)
 {
-  uint8_t calc_crc;
-
-  /* Every MiniRover CAN frame has at least [seq_cnt, crc8] (ICD v5.0 §4.2) */
-  if (frame->dlc < 2U)
+  if (g_emerg_reason == MINIROVER_CAN_H7_ESTOP_STOP_REASON_STOP_NONE_CHOICE)
   {
-    return;
+    g_emerg_reason = reason;
   }
-
-  calc_crc = rover_crc8_can_compute(frame->std_id, frame->data, (uint8_t)(frame->dlc - 1U));
-  if (calc_crc != frame->data[frame->dlc - 1U])
+  if (hard_lock != 0U)
   {
-    g_can_snap.total_crc_err++;
-    if (g_can_err_cnt < 255U)
-    {
-      g_can_err_cnt++;
-    }
-    return;
+    g_emerg_hard_lock = 1U;
   }
-
-  g_can_snap.total_rx_ok++;
-  g_can_snap.last_rx_id = frame->std_id;
-  H7_LED_GREEN_TOG();
-
-  switch (frame->std_id)
+  g_emerg_active = 1U;
+  if (g_t_emergency != NULL)
   {
-    case MINIROVER_CAN_G4_DIAG_FRAME_ID:
-      if (frame->dlc == MINIROVER_CAN_G4_DIAG_LENGTH)
-      {
-        struct minirover_can_g4_diag_t msg;
-        if (minirover_can_g4_diag_unpack(&msg, frame->data, frame->dlc) == 0)
-        {
-          if (seq_accept(&g_can_snap.g4_diag_seq, msg.seq_cnt, now_ms))
-          {
-            g_can_snap.g4_diag = msg;
-          }
-          else
-          {
-            g_can_snap.total_seq_err++;
-          }
-        }
-      }
-      break;
-
-    case MINIROVER_CAN_ESP32_DIAG_FRAME_ID:
-      if (frame->dlc == MINIROVER_CAN_ESP32_DIAG_LENGTH)
-      {
-        struct minirover_can_esp32_diag_t msg;
-        if (minirover_can_esp32_diag_unpack(&msg, frame->data, frame->dlc) == 0)
-        {
-          if (seq_accept(&g_can_snap.esp32_diag_seq, msg.seq_cnt, now_ms))
-          {
-            g_can_snap.esp32_diag = msg;
-          }
-          else
-          {
-            g_can_snap.total_seq_err++;
-          }
-        }
-      }
-      break;
-
-    case MINIROVER_CAN_G4_SONARS_FRAME_ID:
-      if (frame->dlc == MINIROVER_CAN_G4_SONARS_LENGTH)
-      {
-        struct minirover_can_g4_sonars_t msg;
-        if (minirover_can_g4_sonars_unpack(&msg, frame->data, frame->dlc) == 0)
-        {
-          if (seq_accept(&g_can_snap.g4_sonars_seq, msg.seq_cnt, now_ms))
-          {
-            g_can_snap.g4_sonars = msg;
-          }
-          else
-          {
-            g_can_snap.total_seq_err++;
-          }
-        }
-      }
-      break;
-
-    default:
-      break;
+    (void)osThreadFlagsSet(g_t_emergency, H7_FLAG_EMERG_TRIGGER);
   }
 }
 
-/* FreeRTOS Tasks ------------------------------------------------------------*/
+/* ============================================================================
+ * 7 FreeRTOS Tasks (ICD v5.0 section 8.2)
+ * ==========================================================================*/
 
 /**
- * @brief Sporadic CAN RX task woken by PB1 EXTI1 (priority High, ICD v5.0 §8.2).
+ * @brief Prio 7 (Sporadic, D=10 ms): emits 0x009 CAN_H7_ESTOP immediately and
+ *        repeats every 20 ms while EMERGENCY is active; forces v_ref=0 on 0x209
+ *        and safe-suspends T_H7_SDLog via EventGroup.
+ */
+static void StartTask_H7_Emergency(void *argument)
+{
+  (void)argument;
+  uint8_t estop_seq = 0U;
+  uint8_t act_seq   = 0U;
+
+  for (;;)
+  {
+    uint32_t wait_ms = g_emerg_active ? H7_ESTOP_REPEAT_MS : osWaitForever;
+    uint32_t flags   = osThreadFlagsWait(H7_FLAG_EMERG_TRIGGER | H7_FLAG_EMERG_CLEAR,
+                                         osFlagsWaitAny, wait_ms);
+    uint32_t t0      = RTSA_DwtNow();
+
+    if (((flags & 0x80000000U) == 0U) && ((flags & H7_FLAG_EMERG_CLEAR) != 0U))
+    {
+      g_emerg_active    = 0U;
+      g_emerg_reason    = MINIROVER_CAN_H7_ESTOP_STOP_REASON_STOP_NONE_CHOICE;
+      g_emerg_hard_lock = 0U;
+      H7_LED_RED_OFF();
+      (void)osEventFlagsSet(g_mode_events, H7_EV_LOG_ALLOWED);
+      RTSA_RecordWcet(H7_TASK_EMERGENCY, t0);
+      continue;
+    }
+
+    if (g_emerg_active)
+    {
+      uint8_t buf[CAN_MAX_DLC];
+      struct minirover_can_h7_estop_t estop_msg;
+      struct minirover_can_h7_actuation_cmd_t act_msg;
+
+      /* Safe-point suspend T_H7_SDLog (never async vTaskSuspend, ICD v5.0 §8) */
+      (void)osEventFlagsClear(g_mode_events, H7_EV_LOG_ALLOWED);
+      H7_LED_RED_ON();
+
+#ifdef RTSA_STUB_MODE
+      RTSA_BusyWaitUs(WCET_STUB_EMERGENCY_US);
+#endif
+
+      (void)minirover_can_h7_estop_init(&estop_msg);
+      estop_msg.stop_reason = g_emerg_reason;
+      estop_msg.hard_lock   = g_emerg_hard_lock;
+      estop_msg.seq_cnt     = estop_seq++;
+      (void)minirover_can_h7_estop_pack(buf, &estop_msg, sizeof(buf));
+      (void)can_tx_with_crc(MINIROVER_CAN_H7_ESTOP_FRAME_ID, MINIROVER_CAN_H7_ESTOP_LENGTH, buf);
+
+      /* Force v_ref = 0, w_ref = 0, enable_motors = 0 on 0x209 */
+      (void)minirover_can_h7_actuation_cmd_init(&act_msg);
+      act_msg.sys_mode      = MINIROVER_CAN_H7_ACTUATION_CMD_SYS_MODE_SYS_MODE_EMERGENCY_CHOICE;
+      act_msg.derating_lvl  = MINIROVER_CAN_H7_ACTUATION_CMD_DERATING_LVL_DERATING_STOP_CHOICE;
+      act_msg.maneuver_cmd  = MINIROVER_CAN_H7_ACTUATION_CMD_MANEUVER_CMD_CMD_STOP_CHOICE;
+      act_msg.v_ref         = 0;
+      act_msg.w_ref         = 0;
+      act_msg.enable_motors = 0U;
+      act_msg.seq_cnt       = act_seq++;
+      (void)minirover_can_h7_actuation_cmd_pack(buf, &act_msg, sizeof(buf));
+      (void)can_tx_with_crc(MINIROVER_CAN_H7_ACTUATION_CMD_FRAME_ID, MINIROVER_CAN_H7_ACTUATION_CMD_LENGTH, buf);
+    }
+
+    RTSA_RecordWcet(H7_TASK_EMERGENCY, t0);
+  }
+}
+
+/**
+ * @brief Prio 6 (Sporadic EXTI1 PB1, D=10 ms): drains MCP2515 RXB0/RXB1,
+ *        validates CRC-8 + seq_cnt, updates Global State, wakes Emergency.
  */
 static void StartTask_H7_CAN_Rx(void *argument)
 {
@@ -330,53 +392,336 @@ static void StartTask_H7_CAN_Rx(void *argument)
 
   for (;;)
   {
-    /* Wait for EXTI1 notification or fallback safety timeout */
-    (void)osThreadFlagsWait(H7_CAN_RX_FLAG_IRQ, osFlagsWaitAny, H7_CAN_RX_FALLBACK_MS);
-
+    (void)osThreadFlagsWait(H7_FLAG_CAN_RX_IRQ, osFlagsWaitAny, H7_CAN_RX_FALLBACK_MS);
     if (!g_mcp_online)
     {
       continue;
     }
 
-    /* Drain all pending frames so active-LOW INT always returns HIGH */
+    uint32_t t0 = RTSA_DwtNow();
+#ifdef RTSA_STUB_MODE
+    RTSA_BusyWaitUs(WCET_STUB_CAN_RX_US);
+#endif
+
     for (;;)
     {
       MCP2515_Status_t ret;
-
-      if (osMutexAcquire(g_spi5_mutex, 20U) != osOK)
+      if (osMutexAcquire(g_spi5_mutex, 15U) != osOK)
       {
         break;
       }
       ret = MCP2515_ReadFrame(&g_mcp2515, &frame);
       (void)osMutexRelease(g_spi5_mutex);
 
-      if (ret == MCP2515_OK)
-      {
-        process_rx_frame(&frame, osKernelGetTickCount());
-      }
-      else
+      if (ret != MCP2515_OK)
       {
         break;
       }
+
+      H7_IngestResult_t ing = H7_State_IngestCanFrame(&frame, osKernelGetTickCount());
+      if (ing.accepted)
+      {
+        H7_LED_GREEN_TOG();
+        if (ing.urgent_estop)
+        {
+          trigger_emergency(ing.estop_reason, ing.estop_hard_lock);
+        }
+      }
+    }
+
+    RTSA_RecordWcet(H7_TASK_CAN_RX, t0);
+  }
+}
+
+/**
+ * @brief Prio 5 (Periodic 20 ms, D=15 ms): sole 20 ms timer producer on H7.
+ *        Samples LSM6DSV16BX + LIS2MDL + MotionEC (50 Hz), sends 0x311 at 25 Hz,
+ *        and synchronously unblocks T_H7_Supervisor via Task Notification.
+ */
+static void StartTask_H7_MEMS(void *argument)
+{
+  (void)argument;
+  uint32_t next_wake = osKernelGetTickCount();
+  uint32_t cycle     = 0U;
+  uint8_t  imu_seq   = 0U;
+
+  for (;;)
+  {
+    next_wake += H7_MEMS_PERIOD_MS;
+    (void)osDelayUntil(next_wake);
+    uint32_t t0 = RTSA_DwtNow();
+    cycle++;
+
+    H7_LocalMems_t mems = {0};
+    mems.updated_tick   = osKernelGetTickCount();
+
+#ifdef RTSA_STUB_MODE
+    RTSA_BusyWaitUs(WCET_STUB_MEMS_US);
+    mems.imu_ok        = true;
+    mems.mag_ok        = true;
+    mems.heading_valid = true;
+#else
+    /* Phase 2 hook: read LSM6DSV16BX + LIS2MDL over I2C1 and run MotionEC */
+    mems.imu_ok        = false;
+    mems.mag_ok        = false;
+    mems.heading_valid = false;
+#endif
+
+    H7_State_SetLocalMems(&mems);
+
+    /* Transmit 0x311 CAN_H7_IMU every 2 cycles (40 ms = 25 Hz) when IMU healthy */
+    if (mems.imu_ok && ((cycle & 1U) == 0U))
+    {
+      uint8_t buf[CAN_MAX_DLC];
+      struct minirover_can_h7_imu_t msg;
+      (void)minirover_can_h7_imu_init(&msg);
+      msg.pitch_h7    = mems.pitch_cdeg;
+      msg.roll_h7     = mems.roll_cdeg;
+      msg.yaw_rate_h7 = mems.yaw_rate_mrads;
+      msg.seq_cnt     = imu_seq++;
+      (void)minirover_can_h7_imu_pack(buf, &msg, sizeof(buf));
+      (void)can_tx_with_crc(MINIROVER_CAN_H7_IMU_FRAME_ID, MINIROVER_CAN_H7_IMU_LENGTH, buf);
+    }
+
+    RTSA_RecordWcet(H7_TASK_MEMS, t0);
+
+    /* Precedence chain: unblock T_H7_Supervisor (ICD v5.0 section 8) */
+    if (g_t_supervisor != NULL)
+    {
+      (void)osThreadFlagsSet(g_t_supervisor, H7_FLAG_MEMS_READY);
     }
   }
 }
 
 /**
- * @brief Periodic Health & Diagnostics task (100 ms base, 200 ms 0x519 TX).
+ * @brief Prio 4 (Event-driven by T_H7_MEMS, D=20 ms): builds H7_Supervisor_In_t
+ *        from Global State, runs Stateflow-ready H7_Supervisor_Step(), emits
+ *        0x109 CAN_H7_CONSENSUS and 0x209 CAN_H7_ACTUATION_CMD.
+ */
+static void StartTask_H7_Supervisor(void *argument)
+{
+  (void)argument;
+  uint8_t cons_seq = 0U;
+  uint8_t act_seq  = 0U;
+
+  for (;;)
+  {
+    (void)osThreadFlagsWait(H7_FLAG_MEMS_READY, osFlagsWaitAny, H7_SUP_FALLBACK_MS);
+    uint32_t t0 = RTSA_DwtNow();
+
+#ifdef RTSA_STUB_MODE
+    RTSA_BusyWaitUs(WCET_STUB_SUPERVISOR_US);
+#endif
+
+    H7_GlobalState_t snap;
+    H7_State_GetSnapshot(&snap);
+    uint32_t now = osKernelGetTickCount();
+
+    H7_Supervisor_In_t in = {0};
+    in.now_ms             = now;
+
+    in.joy_fresh          = H7_RxMeta_IsFresh(&snap.joy_meta, now, H7_TIMEOUT_JOYSTICK_MS) ? 1U : 0U;
+    in.joy_valid          = snap.joy.joy_valid;
+    in.joy_x              = snap.joy.joy_x;
+    in.joy_y              = snap.joy.joy_y;
+    in.btn_estop          = snap.joy.btn_estop;
+    in.btn_rearm          = snap.joy.btn_rearm;
+
+    in.g4_cons_fresh      = H7_RxMeta_IsFresh(&snap.g4_cons_meta, now, H7_TIMEOUT_PARTNER_MS) ? 1U : 0U;
+    in.g4_sys_mode        = snap.g4_cons.sys_mode;
+    in.g4_derating_lvl    = snap.g4_cons.derating_lvl;
+    in.g4_maneuver_cmd    = snap.g4_cons.maneuver_cmd;
+    in.g4_v_prop          = snap.g4_cons.v_prop;
+    in.g4_w_prop          = snap.g4_cons.w_prop;
+    in.g4_estop_active    = H7_RxMeta_IsFresh(&snap.g4_estop_meta, now, H7_TIMEOUT_PARTNER_MS) ? 1U : 0U;
+    in.g4_estop_reason    = snap.g4_estop.stop_reason;
+    in.g4_estop_hard_lock = snap.g4_estop.hard_lock;
+    in.g4_diag_fresh      = H7_RxMeta_IsFresh(&snap.g4_diag_meta, now, H7_TIMEOUT_G4_DIAG_MS) ? 1U : 0U;
+    in.g4_thermal_state   = snap.g4_diag.thermal_state;
+
+    in.sonars_fresh       = H7_RxMeta_IsFresh(&snap.sonars_meta, now, H7_TIMEOUT_SONARS_MS) ? 1U : 0U;
+    in.sonar_left_cm      = snap.sonars.sonar_left_cm;
+    in.sonar_front_cm     = snap.sonars.sonar_front_cm;
+    in.sonar_right_cm     = snap.sonars.sonar_right_cm;
+    in.sonar_left_valid   = snap.sonars.sonar_left_valid;
+    in.sonar_front_valid  = snap.sonars.sonar_front_valid;
+    in.sonar_right_valid  = snap.sonars.sonar_right_valid;
+
+    in.g0_odom_fresh      = H7_RxMeta_IsFresh(&snap.g0_odom_meta, now, H7_TIMEOUT_G0_ODOM_MS) ? 1U : 0U;
+    in.v_l_meas           = snap.g0_odom.v_l_meas;
+    in.v_r_meas           = snap.g0_odom.v_r_meas;
+    in.mot_l_fault        = snap.g0_odom.mot_l_fault;
+    in.mot_r_fault        = snap.g0_odom.mot_r_fault;
+    in.enc_l_fault        = snap.g0_odom.enc_l_fault;
+    in.enc_r_fault        = snap.g0_odom.enc_r_fault;
+    in.g0_imu_fault       = snap.g0_odom.imu_fault;
+    in.motor_stall        = snap.g0_odom.motor_stall;
+    in.g0_imu_fresh       = H7_RxMeta_IsFresh(&snap.g0_imu_meta, now, H7_TIMEOUT_G0_IMU_MS) ? 1U : 0U;
+    in.pitch_g0_cdeg      = snap.g0_imu.pitch;
+
+    in.h7_imu_ok          = snap.mems.imu_ok ? 1U : 0U;
+    in.pitch_h7_cdeg      = snap.mems.pitch_cdeg;
+    in.h7_mag_ok          = snap.mems.mag_ok ? 1U : 0U;
+    in.tof_ok             = snap.tof.tof_ok ? 1U : 0U;
+    in.tof_front_cm       = snap.tof.tof_front_cm;
+    in.tof_cliff          = snap.tof.cliff ? 1U : 0U;
+    in.tof_obs_15cm       = snap.tof.obs_15cm ? 1U : 0U;
+    in.h7_vbat_low        = snap.health.vbat_low ? 1U : 0U;
+    in.h7_vbat_crit       = snap.health.vbat_crit ? 1U : 0U;
+
+    H7_Supervisor_Out_t out;
+    H7_Supervisor_Step(&g_sup_ctx, &in, &out);
+    g_last_sup_out = out;
+
+    /* Sync emergency task with supervisor state */
+    if (out.emit_estop && !g_emerg_active)
+    {
+      trigger_emergency(out.stop_reason, out.hard_lock);
+    }
+    else if (!out.emit_estop && g_emerg_active)
+    {
+      (void)osThreadFlagsSet(g_t_emergency, H7_FLAG_EMERG_CLEAR);
+    }
+
+    /* Queue log records on mode transitions or consensus disagreement */
+    if (out.mode_changed || out.consensus_disagree)
+    {
+      H7_LogRecord_t rec = {
+        .tick_ms     = now,
+        .event_type  = out.mode_changed ? 1U : 3U,
+        .sys_mode    = out.sys_mode,
+        .stop_reason = out.stop_reason,
+        .fault_mask  = out.fault_mask,
+        .v_ref_mms   = out.v_ref,
+        .w_ref_mrads = out.w_ref
+      };
+      (void)H7_Log_Push(&rec);
+    }
+
+    /* Transmit 0x109 CAN_H7_CONSENSUS (20 ms) */
+    uint8_t buf[CAN_MAX_DLC];
+    struct minirover_can_h7_consensus_t cons;
+    (void)minirover_can_h7_consensus_init(&cons);
+    cons.sys_mode         = out.sys_mode;
+    cons.derating_lvl     = out.derating_lvl;
+    cons.maneuver_cmd     = out.maneuver_cmd;
+    cons.v_prop           = out.v_ref;
+    cons.w_prop           = out.w_ref;
+    cons.partner_lost     = (out.fault_mask >> 0) & 1U;
+    cons.g0_esp_lost      = (out.fault_mask >> 1) & 1U;
+    cons.joy_lost         = (out.fault_mask >> 2) & 1U;
+    cons.sonar_fault      = (out.fault_mask >> 3) & 1U;
+    cons.tof_or_mag_fault = (out.fault_mask >> 4) & 1U;
+    cons.thermal_alert    = (out.fault_mask >> 5) & 1U;
+    cons.battery_low      = (out.fault_mask >> 6) & 1U;
+    cons.critical_fault   = (out.fault_mask >> 7) & 1U;
+    cons.seq_cnt          = cons_seq++;
+    (void)minirover_can_h7_consensus_pack(buf, &cons, sizeof(buf));
+    (void)can_tx_with_crc(MINIROVER_CAN_H7_CONSENSUS_FRAME_ID, MINIROVER_CAN_H7_CONSENSUS_LENGTH, buf);
+
+    /* Transmit 0x209 CAN_H7_ACTUATION_CMD (20 ms, when not overridden by T_H7_Emergency) */
+    if (!out.emit_estop)
+    {
+      struct minirover_can_h7_actuation_cmd_t act;
+      (void)minirover_can_h7_actuation_cmd_init(&act);
+      act.sys_mode      = out.sys_mode;
+      act.derating_lvl  = out.derating_lvl;
+      act.maneuver_cmd  = out.maneuver_cmd;
+      act.v_ref         = out.v_ref;
+      act.w_ref         = out.w_ref;
+      act.enable_motors = out.enable_motors;
+      act.smooth_brake  = out.smooth_brake;
+      act.seq_cnt       = act_seq++;
+      (void)minirover_can_h7_actuation_cmd_pack(buf, &act, sizeof(buf));
+      (void)can_tx_with_crc(MINIROVER_CAN_H7_ACTUATION_CMD_FRAME_ID, MINIROVER_CAN_H7_ACTUATION_CMD_LENGTH, buf);
+    }
+
+    RTSA_RecordWcet(H7_TASK_SUPERVISOR, t0);
+  }
+}
+
+/**
+ * @brief Prio 3 (Periodic 50 ms): polls VL53L8CX 8x8 ToF (SPI3) and emits 0x419.
+ */
+static void StartTask_H7_ToF_Percep(void *argument)
+{
+  (void)argument;
+  uint32_t next_wake = osKernelGetTickCount();
+  uint8_t  perc_seq  = 0U;
+
+  for (;;)
+  {
+    next_wake += H7_TOF_PERIOD_MS;
+    (void)osDelayUntil(next_wake);
+    uint32_t t0 = RTSA_DwtNow();
+
+    H7_LocalTof_t tof = {
+      .tof_left_cm  = 255U,
+      .tof_front_cm = 255U,
+      .tof_right_cm = 255U,
+      .tof_ok       = false,
+      .cliff        = false,
+      .obs_15cm     = false,
+      .updated_tick = osKernelGetTickCount()
+    };
+
+#ifdef RTSA_STUB_MODE
+    RTSA_BusyWaitUs(WCET_STUB_TOF_US);
+    tof.tof_ok = true;
+#else
+    /* Phase 2 hook: non-blocking vl53l8cx_check_data_ready() over SPI3 */
+#endif
+
+    H7_State_SetLocalTof(&tof);
+
+    H7_GlobalState_t snap;
+    H7_State_GetSnapshot(&snap);
+
+    uint8_t buf[CAN_MAX_DLC];
+    struct minirover_can_h7_perception_t msg;
+    (void)minirover_can_h7_perception_init(&msg);
+    msg.heading       = snap.mems.heading_cdeg;
+    msg.tof_front_cm  = tof.tof_front_cm;
+    msg.tof_left_cm   = tof.tof_left_cm;
+    msg.tof_right_cm  = tof.tof_right_cm;
+    msg.cliff         = tof.cliff ? 1U : 0U;
+    msg.tof_ok        = tof.tof_ok ? 1U : 0U;
+    msg.mag_ok        = snap.mems.mag_ok ? 1U : 0U;
+    msg.obs_15cm      = tof.obs_15cm ? 1U : 0U;
+    msg.heading_valid = snap.mems.heading_valid ? 1U : 0U;
+    msg.seq_cnt       = perc_seq++;
+    (void)minirover_can_h7_perception_pack(buf, &msg, sizeof(buf));
+    (void)can_tx_with_crc(MINIROVER_CAN_H7_PERCEPTION_FRAME_ID, MINIROVER_CAN_H7_PERCEPTION_LENGTH, buf);
+
+    RTSA_RecordWcet(H7_TASK_TOF_PERCEP, t0);
+  }
+}
+
+/**
+ * @brief Prio 2 (Periodic 100 ms): VBAT ADC3 hysteresis (1.0 s low / 0.3 s crit),
+ *        emits 0x519 CAN_H7_DIAG every 200 ms, and prints 1 Hz VCP summary.
  */
 static void StartTask_H7_Health(void *argument)
 {
   (void)argument;
-  uint32_t next_wake = osKernelGetTickCount();
-  uint32_t cycle_cnt = 0U;
-  uint8_t  diag_seq  = 0U;
+  uint32_t next_wake      = osKernelGetTickCount();
+  uint32_t cycle_cnt      = 0U;
+  uint8_t  diag_seq       = 0U;
+  uint32_t low_cnt        = 0U;
+  uint32_t crit_cnt       = 0U;
+  bool     vbat_low_state = false;
+  bool     vbat_crit_state = false;
 
   for (;;)
   {
     next_wake += H7_HEALTH_PERIOD_MS;
     (void)osDelayUntil(next_wake);
+    uint32_t t0 = RTSA_DwtNow();
     cycle_cnt++;
+
+#ifdef RTSA_STUB_MODE
+    RTSA_BusyWaitUs(WCET_STUB_HEALTH_US);
+#endif
 
     /* Auto-retry MCP2515 bring-up once per second if it failed at boot */
     if (!g_mcp_online)
@@ -389,60 +734,83 @@ static void StartTask_H7_Health(void *argument)
           (void)osMutexRelease(g_spi5_mutex);
         }
       }
+      RTSA_RecordWcet(H7_TASK_HEALTH, t0);
       continue;
     }
 
-    /* Transmit 0x519 CAN_H7_DIAG every 200 ms (ICD v5.0 section 4.1) */
-    if ((cycle_cnt % H7_DIAG_TX_DIVIDER) == 0U)
+    /* Sample VBAT (PF5 ADC3) and apply debounce/hysteresis:
+     * Ignore 0.0 V readings (USB/ST-Link bench power without battery pack). */
+    uint8_t vbat_dv = H7_ADC3_ReadVbatDeciVolt();
+    if (vbat_dv >= 20U)
     {
-      uint8_t vbat_dv = H7_ADC3_ReadVbatDeciVolt();
-      struct minirover_can_h7_diag_t msg;
-      MCP2515_Frame_t tx_frame = {0};
-      MCP2515_Status_t tx_ret;
-
-      (void)minirover_can_h7_diag_init(&msg);
-      msg.vbat        = vbat_dv;
-      msg.vbat_low    = (vbat_dv > 0U && vbat_dv < ROVER_VBAT_LOW_DV)  ? 1U : 0U;
-      msg.vbat_crit   = (vbat_dv > 0U && vbat_dv < ROVER_VBAT_CRIT_DV) ? 1U : 0U;
-      msg.imu_h7_ok   = 0U; /* Phase 2: set 1 once LSM6DSV16BX task is active */
-      msg.sd_ok       = 0U;
-      msg.can_err_cnt = g_can_err_cnt;
-      msg.seq_cnt     = diag_seq++;
-      msg.crc8        = 0U;
-
-      tx_frame.std_id = MINIROVER_CAN_H7_DIAG_FRAME_ID;
-      tx_frame.dlc    = MINIROVER_CAN_H7_DIAG_LENGTH;
-      (void)minirover_can_h7_diag_pack(tx_frame.data, &msg, sizeof(tx_frame.data));
-      tx_frame.data[MINIROVER_CAN_H7_DIAG_LENGTH - 1U] =
-          rover_crc8_can_compute(tx_frame.std_id,
-                                 tx_frame.data,
-                                 (uint8_t)(MINIROVER_CAN_H7_DIAG_LENGTH - 1U));
-
-      if (osMutexAcquire(g_spi5_mutex, 20U) == osOK)
+      if (vbat_dv < ROVER_VBAT_LOW_DV)
       {
-        tx_ret = MCP2515_SendFrame(&g_mcp2515, &tx_frame);
-        (void)osMutexRelease(g_spi5_mutex);
+        if (low_cnt < H7_VBAT_LOW_CYCLES) { low_cnt++; }
+        if (low_cnt >= H7_VBAT_LOW_CYCLES) { vbat_low_state = true; }
+      }
+      else if (vbat_dv > ROVER_VBAT_RECOVER_DV)
+      {
+        low_cnt        = 0U;
+        vbat_low_state = false;
+      }
 
-        if (tx_ret == MCP2515_OK)
+      if (vbat_dv < ROVER_VBAT_CRIT_DV)
+      {
+        if (crit_cnt < H7_VBAT_CRIT_CYCLES) { crit_cnt++; }
+        if (crit_cnt >= H7_VBAT_CRIT_CYCLES)
         {
-          g_tx_ok_count++;
-        }
-        else
-        {
-          g_tx_err_count++;
-          if (g_can_err_cnt < 255U)
-          {
-            g_can_err_cnt++;
-          }
+          vbat_crit_state = true;
+          trigger_emergency(MINIROVER_CAN_H7_ESTOP_STOP_REASON_STOP_BATTERY_CRIT_CHOICE, 1U);
         }
       }
+      else
+      {
+        crit_cnt = 0U;
+      }
+    }
+    else
+    {
+      low_cnt         = 0U;
+      crit_cnt        = 0U;
+      vbat_low_state  = false;
+      vbat_crit_state = false;
     }
 
-    /* Print 1 Hz diagnostic summary on USART3 VCP */
+    H7_LocalHealth_t health = {
+      .vbat_dv      = vbat_dv,
+      .vbat_low     = vbat_low_state,
+      .vbat_crit    = vbat_crit_state,
+      .sd_ok        = true,
+      .updated_tick = osKernelGetTickCount()
+    };
+    H7_State_SetLocalHealth(&health);
+
+    /* Transmit 0x519 CAN_H7_DIAG every 200 ms */
+    if ((cycle_cnt % H7_DIAG_TX_DIVIDER) == 0U)
+    {
+      H7_GlobalState_t snap;
+      H7_State_GetSnapshot(&snap);
+
+      uint8_t buf[CAN_MAX_DLC];
+      struct minirover_can_h7_diag_t msg;
+      (void)minirover_can_h7_diag_init(&msg);
+      msg.vbat        = health.vbat_dv;
+      msg.vbat_low    = health.vbat_low  ? 1U : 0U;
+      msg.vbat_crit   = health.vbat_crit ? 1U : 0U;
+      msg.imu_h7_ok   = snap.mems.imu_ok ? 1U : 0U;
+      msg.sd_ok       = health.sd_ok     ? 1U : 0U;
+      msg.can_err_cnt = snap.can_err_cnt;
+      msg.seq_cnt     = diag_seq++;
+      (void)minirover_can_h7_diag_pack(buf, &msg, sizeof(buf));
+      (void)can_tx_with_crc(MINIROVER_CAN_H7_DIAG_FRAME_ID, MINIROVER_CAN_H7_DIAG_LENGTH, buf);
+    }
+
+    /* 1 Hz VCP diagnostic + WCET telemetry line */
     if ((cycle_cnt % H7_VCP_LOG_DIVIDER) == 0U)
     {
       MCP2515_Diag_t diag = {0};
-      uint8_t vbat_dv = H7_ADC3_ReadVbatDeciVolt();
+      H7_GlobalState_t snap;
+      H7_State_GetSnapshot(&snap);
 
       if (osMutexAcquire(g_spi5_mutex, 20U) == osOK)
       {
@@ -455,33 +823,58 @@ static void StartTask_H7_Health(void *argument)
       }
 
       H7_LED_YEL_TOG();
-      printf("[H7] VBAT=%u.%uV | TX=%lu(err=%lu) RX=%lu(crc=%lu,seq=%lu) IRQ=%lu | "
-             "STAT=0x%02X EFLG=0x%02X TEC=%u REC=%u\r\n",
+      printf("[H7] MODE=%u DER=%u CMD=%u V=%d W=%d | VBAT=%u.%uV | "
+             "TX=%lu(e=%lu) RX=%lu(crc=%lu) EFLG=0x%02X TEC=%u REC=%u | "
+             "WCET_max(us): RX=%lu SUP=%lu HLTH=%lu\r\n",
+             (unsigned)g_last_sup_out.sys_mode,
+             (unsigned)g_last_sup_out.derating_lvl,
+             (unsigned)g_last_sup_out.maneuver_cmd,
+             (int)g_last_sup_out.v_ref, (int)g_last_sup_out.w_ref,
              (unsigned)(vbat_dv / 10U), (unsigned)(vbat_dv % 10U),
              (unsigned long)g_tx_ok_count, (unsigned long)g_tx_err_count,
-             (unsigned long)g_can_snap.total_rx_ok,
-             (unsigned long)g_can_snap.total_crc_err,
-             (unsigned long)g_can_snap.total_seq_err,
-             (unsigned long)g_exti1_irq_count,
-             diag.canstat, diag.eflg, diag.tec, diag.rec);
-
-      if (g_can_snap.g4_diag_seq.initialized || g_can_snap.esp32_diag_seq.initialized)
-      {
-        printf("     G4(0x50A): T=%d.%02dC st=%u cnt=%lu | "
-               "ESP(0x513): g0=%u master=%u ble=%u cnt=%lu | "
-               "SONAR(0x412): L=%u F=%u R=%u\r\n",
-               (int)(g_can_snap.g4_diag.temp_g4 / 100),
-               (int)((g_can_snap.g4_diag.temp_g4 < 0 ? -g_can_snap.g4_diag.temp_g4 : g_can_snap.g4_diag.temp_g4) % 100),
-               (unsigned)g_can_snap.g4_diag.thermal_state,
-               (unsigned long)g_can_snap.g4_diag_seq.rx_count,
-               (unsigned)g_can_snap.esp32_diag.g0_alive,
-               (unsigned)g_can_snap.esp32_diag.active_master_node,
-               (unsigned)g_can_snap.esp32_diag.bt_joy_connected,
-               (unsigned long)g_can_snap.esp32_diag_seq.rx_count,
-               (unsigned)g_can_snap.g4_sonars.sonar_left_cm,
-               (unsigned)g_can_snap.g4_sonars.sonar_front_cm,
-               (unsigned)g_can_snap.g4_sonars.sonar_right_cm);
-      }
+             (unsigned long)snap.total_rx_ok, (unsigned long)snap.total_crc_err,
+             diag.eflg, diag.tec, diag.rec,
+             (unsigned long)g_h7_wcet[H7_TASK_CAN_RX].max_us,
+             (unsigned long)g_h7_wcet[H7_TASK_SUPERVISOR].max_us,
+             (unsigned long)g_h7_wcet[H7_TASK_HEALTH].max_us);
     }
+
+    RTSA_RecordWcet(H7_TASK_HEALTH, t0);
+  }
+}
+
+/**
+ * @brief Prio 1 (Periodic 200 ms): drains event ring buffer outside critical
+ *        sections; auto-suspends cleanly via EventGroup during EMERGENCY (§8).
+ */
+static void StartTask_H7_SDLog(void *argument)
+{
+  (void)argument;
+  uint32_t next_wake = osKernelGetTickCount();
+  H7_LogRecord_t rec;
+
+  for (;;)
+  {
+    /* Safe-point check: block here without holding any mutex while in EMERGENCY */
+    (void)osEventFlagsWait(g_mode_events, H7_EV_LOG_ALLOWED, osFlagsNoClear, osWaitForever);
+
+    next_wake += H7_SDLOG_PERIOD_MS;
+    (void)osDelayUntil(next_wake);
+    uint32_t t0 = RTSA_DwtNow();
+
+#ifdef RTSA_STUB_MODE
+    RTSA_BusyWaitUs(WCET_STUB_SDLOG_US);
+#endif
+
+    while (H7_Log_Pop(&rec))
+    {
+      /* Phase 2 hook: also persist into NOR Flash W25Q128JV ring partition */
+      printf("[LOG %lums] ev=%u mode=%u stop=%u fmask=0x%02X v=%d w=%d\r\n",
+             (unsigned long)rec.tick_ms, (unsigned)rec.event_type,
+             (unsigned)rec.sys_mode, (unsigned)rec.stop_reason,
+             (unsigned)rec.fault_mask, (int)rec.v_ref_mms, (int)rec.w_ref_mrads);
+    }
+
+    RTSA_RecordWcet(H7_TASK_SDLOG, t0);
   }
 }

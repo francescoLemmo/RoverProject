@@ -19,7 +19,7 @@
 * **Ostacoli statici & improvvisi (`REQ-OBB-10/11/12`):** frenata *smooth* (`a_smooth = 0.40 m/s²`) sotto `150 cm` (inibizione partenza `< 150 cm`, rilascio `> 160 cm`); ostacolo improvviso `< 70 cm` → frenata d'emergenza (`a_max = 0.80 m/s²`) + rotazione `±60°` verso lato libero (`≥ 100 cm`) in `NORMAL` (manovra di sicurezza attiva Categoria A, non `ESTOP`).
 * **Ostacolo in movimento (`REQ-OBB-14`, fascia `1.5–3.0 m`):** finestra temporale **`180 ms ≤ Δt ≤ 3000 ms`** con isteresi `±10 cm` (2 cicli TDM da `90 ms` filtrano ostacoli larghi statici; `3000 ms` copre pedoni lenti fino a `0.38 m/s` a `1.5 m`). Override hard: arresto immediato `< 75 cm`.
 * **Modalità Degradata (`REQ-OBB-17`, `REQ-OPZ-05`):** **`v_max_deg = 50% · v_max_nom`** (riduzione del 75% della componente cinetica dello spazio d'arresto), **`30%`** in caso di `≥ 2` guasti non critici compatibili; arresto diretto su qualsiasi ostacolo (`< 100 cm`, frontale `< 150 cm`), evitamento dinamico disabilitato.
-* **Soglie Termiche (`REQ-OBB-18`, Sez. 4.9) e Batteria:** `G4` interna: Warning `≥ 50 °C` (rientro `< 47 °C`) → Degradata; Critico `≥ 60 °C` continui per **`3.0 s`** → Safe Stop (calibrata su `T_idle ≈ 25–29 °C` verificata a banco). Batteria `VBAT` su `H7`: Low `< 6.6 V` per `2.0 s` (rientro `> 6.9 V`) → Degradata; Critico `< 6.0 V` → Safe Stop *(valori provvisori per pacco 6×AA NiMH)*.
+* **Soglie Termiche (`REQ-OBB-18`, Sez. 4.9) e Batteria:** `G4` interna: Warning `≥ 50 °C` (rientro `< 47 °C`) → Degradata; Critico `≥ 60 °C` continui per **`3.0 s`** → Safe Stop (calibrata su `T_idle ≈ 25–29 °C` verificata a banco). Batteria `VBAT` su `H7`: Low `< 6.6 V` per `1.0 s` (rientro `> 6.9 V`) → Degradata; Critico `< 6.0 V` (`0.3 s` filtro glitch) → Safe Stop *(valori provvisori per pacco 6×AA NiMH)*.
 
 ---
 
@@ -72,7 +72,7 @@ Matrice a **3 categorie** (Categoria A sicurezza attiva reversibile; Categoria B
 7. **Perdita controllo remoto (8BitDo BLE):** `joy_valid = 0` (`> 200 ms` o disconnessione BLE) o timeout `0x40B` `> 60 ms` → `CMD_BRAKE_SMOOTH` fino a **Motori Fermi** (ripresa automatica alla riconnessione con stick centrato).
 8. **Stallo/Avaria motori (`G0`):** `|v_ref| > 50 mm/s`, entrambi `|v_meas| < 10 mm/s`, `|yaw_rate| ≈ 0`, driver sano per `> 300 ms` → **Safe Stop** (`hard_lock = 1`).
 9. **Allarme Termico (`G4`):** `≥ 50 °C` → **Degradata `50%`**; `≥ 60 °C` continui per `≥ 3.0 s` → `0x00A` (`STOP_THERMAL_CRIT`, riarmabile via `BTN2` sotto `47 °C`).
-* **Protezione Batteria (`H7`):** `< 6.6 V` per `2.0 s` → Degradata `50%`; `< 6.0 V` → `0x009` (`STOP_BATTERY_CRIT`, `hard_lock = 1`).
+* **Protezione Batteria (`H7`):** `< 6.6 V` per `1.0 s` → Degradata `50%`; `< 6.0 V` (`0.3 s`) → `0x009` (`STOP_BATTERY_CRIT`, `hard_lock = 1`).
 * **Logging (`REQ-OPZ-01`):** poiché `STEVAL-ROBKIT1-1` non ha slot MicroSD on-board, il logging CSV su `H7` usa un lettore MicroSD SPI su bus separato dal `MCP2515` (o ring-buffer in RAM/NOR Flash `W25Q128JV` svuotato da `T_H7_SDLog`).
 
 ---

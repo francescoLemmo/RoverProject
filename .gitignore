@@ -42,6 +42,8 @@ docs/doxygen/
 dist_deliverables/
 tests/unit_protocol/test_rover_protocol
 tests/unit_protocol/test_rover_protocol.exe
+tests/unit_h7_supervisor/test_h7_supervisor
+tests/unit_h7_supervisor/test_h7_supervisor.exe
 
 # OS / Editor
 .DS_Store
