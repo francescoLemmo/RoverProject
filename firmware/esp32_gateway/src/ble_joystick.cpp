@@ -3,6 +3,16 @@
  * @brief   NimBLE-Arduino v2.x BLE HID Client (HOGP) and 8BitDo Ultimate 2C
  *          Wireless parser on ESP32-S3-N16R8 (ICD v5.0 sections 2, 5 & 8.4).
  *
+ *          Embedded / MISRA C++:2023 subset discipline (Mixed-Criticality):
+ *          - Compiled with -fno-exceptions -fno-rtti (no exceptions, no RTTI).
+ *          - Isolated on Core 0 behind the pure-C API in ble_joystick.h so the
+ *            Core 1 CAN <-> UART2 real-time bridge remains free from interference.
+ *          - FreeRTOS mutex, host task TCB/stack, and the single NimBLEClient
+ *            instance are statically / boot-time allocated once and reused
+ *            across reconnections (no createClient/deleteClient heap churn).
+ *          - Steady-state HID notification callback performs only fixed-size
+ *            static copies and integer arithmetic (zero dynamic allocation).
+ *
  *          Verified 8BitDo Ultimate 2C Wireless HID Report ID 1 (10 bytes):
  *          - B0: Hat Switch (bits 0..3; 0x0F = neutral)
  *          - B1: Left Stick X  (0x00 = full left  -> -1000, 0xFF = full right -> +1000)
@@ -13,10 +23,10 @@
  *          - B6: Left Trigger  (unused)
  *          - B7: Buttons 1..8  (0x02 = 'B'     -> BTN1 Emergency Stop)
  *          - B8: Buttons 9..16 (0x08 = 'Start' -> BTN2 Rearm)
- *          - B9: Battery Strength (0..100 %)
+ *          - B9: Battery Strength (reserved 0x00 in reports; read via 0x180F)
  *
  * @author  Team MiniRover (RTSA / EDC / AES)
- * @date    2026-12-17
+ * @date    2026-12-20
  *
  * @note    Manually written module (not auto-generated).
  *
@@ -46,20 +56,26 @@
 #include "freertos/task.h"
 
 /* ========================================================================== */
-/* Standard Bluetooth SIG HID-over-GATT (HOGP) UUIDs                          */
+/* Standard Bluetooth SIG HID-over-GATT (HOGP) & Battery Service UUIDs        */
 /* ========================================================================== */
-static const NimBLEUUID k_uuid_hid_service((uint16_t)0x1812);
-static const NimBLEUUID k_uuid_hid_report_map((uint16_t)0x2A4B);
-static const NimBLEUUID k_uuid_hid_report((uint16_t)0x2A4D);
-static const NimBLEUUID k_uuid_hid_proto_mode((uint16_t)0x2A4E);
-static const NimBLEUUID k_uuid_report_ref((uint16_t)0x2908);
-static const NimBLEUUID k_uuid_batt_service((uint16_t)0x180F);
-static const NimBLEUUID k_uuid_batt_level((uint16_t)0x2A19);
+static const NimBLEUUID k_uuid_hid_service((uint16_t)0x1812U);
+#if GW_BLE_RAW_DUMP
+static const NimBLEUUID k_uuid_hid_report_map((uint16_t)0x2A4BU);
+#endif
+static const NimBLEUUID k_uuid_hid_report((uint16_t)0x2A4DU);
+static const NimBLEUUID k_uuid_hid_proto_mode((uint16_t)0x2A4EU);
+static const NimBLEUUID k_uuid_report_ref((uint16_t)0x2908U);
+static const NimBLEUUID k_uuid_batt_service((uint16_t)0x180FU);
+static const NimBLEUUID k_uuid_batt_level((uint16_t)0x2A19U);
 
 /* ========================================================================== */
-/* Internal Shared State                                                      */
+/* Static RTOS Objects & Internal Shared State                                */
 /* ========================================================================== */
+static StaticSemaphore_t     s_ble_mutex_buf;
 static SemaphoreHandle_t     s_ble_mutex         = NULL;
+static StaticTask_t          s_ble_task_tcb;
+static StackType_t           s_ble_task_stack[GW_TASK_STACK_BLE_HOST];
+
 static ble_joystick_raw_t    s_raw_state;
 static ble_joystick_state_t  s_joy_state;
 static volatile bool         s_link_dropped      = false;
@@ -79,9 +95,26 @@ static uint16_t              s_prev_dump_hdl     = 0U;
 static uint32_t              s_last_dump_ms      = 0U;
 #endif
 
-static uint32_t ble_now_ms(void)
+static uint32_t ble_now_ms(void) noexcept
 {
     return (uint32_t)(xTaskGetTickCount() * portTICK_PERIOD_MS);
+}
+
+/**
+ * @brief Format a 6-byte BLE MAC address into a stack buffer without heap allocation.
+ * @param addr NimBLEAddress (stored LSB-first in ble_addr_t::val).
+ * @param buf  Destination buffer (at least 18 bytes).
+ * @param size Capacity of buf in bytes.
+ */
+static void format_mac(const NimBLEAddress &addr, char *buf, size_t size) noexcept
+{
+    if ((buf == NULL) || (size < 18U)) {
+        return;
+    }
+    const uint8_t *v = addr.getVal();
+    (void)snprintf(buf, size, "%02x:%02x:%02x:%02x:%02x:%02x",
+                   (unsigned)v[5], (unsigned)v[4], (unsigned)v[3],
+                   (unsigned)v[2], (unsigned)v[1], (unsigned)v[0]);
 }
 
 /**
@@ -90,7 +123,7 @@ static uint32_t ble_now_ms(void)
  * @param raw    Raw HID axis byte (0..255, center ~127/128).
  * @param invert If true, 0 -> +1000 and 255 -> -1000 (used for stick Y).
  */
-static int16_t normalize_axis(uint8_t raw, bool invert)
+static int16_t normalize_axis(uint8_t raw, bool invert) noexcept
 {
     /* Centered doubled integer [-255..+255]: 127 -> -1, 128 -> +1 (no bias) */
     int32_t centered = ((int32_t)raw * 2) - 255;
@@ -98,7 +131,7 @@ static int16_t normalize_axis(uint8_t raw, bool invert)
         centered = -centered;
     }
 
-    int32_t scaled = (centered * 1000) / 255;
+    const int32_t scaled = (centered * 1000) / 255;
 
     if ((scaled >= -GW_BT_JOY_DEADZONE) && (scaled <= GW_BT_JOY_DEADZONE)) {
         return 0;
@@ -123,7 +156,7 @@ static int16_t normalize_axis(uint8_t raw, bool invert)
 /**
  * @brief Reset normalized joystick state to fail-safe idle (disconnected).
  */
-static void reset_joy_state_locked(void)
+static void reset_joy_state_locked(void) noexcept
 {
     s_raw_state.connected   = false;
     s_joy_state.joy_x       = 0;
@@ -135,18 +168,24 @@ static void reset_joy_state_locked(void)
 }
 
 /**
- * @brief Case-insensitive substring check (avoids POSIX strcasestr dependency).
+ * @brief Pure-C case-insensitive substring check (zero heap allocation).
  */
-static bool contains_icase(const std::string &haystack, const char *needle)
+static bool contains_icase(const char *haystack, const char *needle) noexcept
 {
-    if ((needle == NULL) || (*needle == '\0')) {
-        return true;
-    }
-    const size_t nlen = strlen(needle);
-    if (haystack.size() < nlen) {
+    if ((haystack == NULL) || (needle == NULL)) {
         return false;
     }
-    for (size_t i = 0U; i <= (haystack.size() - nlen); i++) {
+    if (*needle == '\0') {
+        return true;
+    }
+
+    const size_t hlen = strlen(haystack);
+    const size_t nlen = strlen(needle);
+    if (hlen < nlen) {
+        return false;
+    }
+
+    for (size_t i = 0U; i <= (hlen - nlen); i++) {
         size_t j = 0U;
         while ((j < nlen) &&
                (tolower((unsigned char)haystack[i + j]) ==
@@ -164,54 +203,55 @@ static bool contains_icase(const std::string &haystack, const char *needle)
  * @brief Return true if an advertised BLE device matches our 8BitDo controller
  *        or exposes the standard BLE HID (0x1812) service.
  */
-static bool is_target_gamepad(const NimBLEAdvertisedDevice *dev)
+static bool is_target_gamepad(const NimBLEAdvertisedDevice *dev,
+                              const char                   *name_cstr,
+                              bool                          is_hid) noexcept
 {
     if (dev == nullptr) {
         return false;
     }
-    const std::string name = dev->getName();
-    if (contains_icase(name, "8BitDo") || contains_icase(name, "Ultimate")) {
+    if (contains_icase(name_cstr, "8BitDo") || contains_icase(name_cstr, "Ultimate")) {
         return true;
     }
-    if (dev->isAdvertisingService(k_uuid_hid_service)) {
-        return true;
-    }
-    return false;
+    return is_hid;
 }
 
 /* ========================================================================== */
 /* NimBLE Scan & Client Callbacks (NimBLE-Arduino v2.x API)                   */
 /* ========================================================================== */
 
-class RoverBleScanCallbacks : public NimBLEScanCallbacks {
+class RoverBleScanCallbacks final : public NimBLEScanCallbacks {
     void onResult(const NimBLEAdvertisedDevice *dev) override
     {
         if (dev == nullptr) {
             return;
         }
 
-        const std::string name   = dev->getName();
-        const bool        is_hid = dev->isAdvertisingService(k_uuid_hid_service);
+        const std::string name      = dev->getName();
+        const char       *name_cstr = name.c_str();
+        const bool        is_hid    = dev->isAdvertisingService(k_uuid_hid_service);
 
-        if (!name.empty() || is_hid) {
+        if ((name_cstr[0] != '\0') || is_hid) {
+            char mac[18];
+            format_mac(dev->getAddress(), mac, sizeof(mac));
             printf("[BLE_SCAN] [%s] type=%u adv=%u conn=%d RSSI=%4d | HID=%d | name='%s'\r\n",
-                   dev->getAddress().toString().c_str(),
+                   mac,
                    (unsigned)dev->getAddressType(),
                    (unsigned)dev->getAdvType(),
                    dev->isConnectable() ? 1 : 0,
-                   dev->getRSSI(),
+                   (int)dev->getRSSI(),
                    is_hid ? 1 : 0,
-                   name.c_str());
+                   name_cstr);
         }
 
-        if (!s_target_found && is_target_gamepad(dev)) {
+        if (!s_target_found && is_target_gamepad(dev, name_cstr, is_hid)) {
             if (!dev->isConnectable()) {
                 printf("[BLE] Match seen but NOT connectable (hold Pair button 3s!)\r\n");
                 return;
             }
             s_target_addr = dev->getAddress();
             s_target_rssi = dev->getRSSI();
-            snprintf(s_target_name, sizeof(s_target_name), "%s", name.c_str());
+            (void)snprintf(s_target_name, sizeof(s_target_name), "%s", name_cstr);
             s_target_found = true;
 
             /* Stop scan immediately so we connect while ADV_IND is fresh */
@@ -220,39 +260,40 @@ class RoverBleScanCallbacks : public NimBLEScanCallbacks {
     }
 };
 
-class RoverBleClientCallbacks : public NimBLEClientCallbacks {
+class RoverBleClientCallbacks final : public NimBLEClientCallbacks {
     void onConnect(NimBLEClient *pClient) override
     {
+        char mac[18];
+        format_mac(pClient->getPeerAddress(), mac, sizeof(mac));
         printf("[BLE] Connected to %s (handle=%u)\r\n",
-               pClient->getPeerAddress().toString().c_str(),
-               (unsigned)pClient->getConnHandle());
+               mac, (unsigned)pClient->getConnHandle());
     }
 
     void onConnectFail(NimBLEClient *pClient, int reason) override
     {
+        char mac[18];
+        format_mac(pClient->getPeerAddress(), mac, sizeof(mac));
         printf("[BLE] onConnectFail %s: rc=%d (%s)\r\n",
-               pClient->getPeerAddress().toString().c_str(),
-               reason,
-               NimBLEUtils::returnCodeToString(reason));
+               mac, reason, NimBLEUtils::returnCodeToString(reason));
     }
 
     void onDisconnect(NimBLEClient *pClient, int reason) override
     {
+        char mac[18];
+        format_mac(pClient->getPeerAddress(), mac, sizeof(mac));
         printf("[BLE] Disconnected from %s (reason=%d: %s) -> joy_valid=0\r\n",
-               pClient->getPeerAddress().toString().c_str(),
-               reason,
-               NimBLEUtils::returnCodeToString(reason));
+               mac, reason, NimBLEUtils::returnCodeToString(reason));
 
         if ((s_ble_mutex != NULL) &&
             (xSemaphoreTake(s_ble_mutex, pdMS_TO_TICKS(20)) == pdTRUE)) {
             reset_joy_state_locked();
-            xSemaphoreGive(s_ble_mutex);
+            (void)xSemaphoreGive(s_ble_mutex);
         }
         s_gamepad_handle = 0U;
         s_link_dropped   = true;
     }
 
-    bool onConnParamsUpdateRequest(NimBLEClient *pClient,
+    bool onConnParamsUpdateRequest(NimBLEClient             *pClient,
                                    const ble_gap_upd_params *params) override
     {
         (void)pClient;
@@ -275,7 +316,7 @@ class RoverBleClientCallbacks : public NimBLEClientCallbacks {
     void onConfirmPasskey(NimBLEConnInfo &connInfo, uint32_t passkey) override
     {
         printf("[BLE] Auto-confirming passkey: %06lu\r\n", (unsigned long)passkey);
-        NimBLEDevice::injectConfirmPasskey(connInfo, true);
+        (void)NimBLEDevice::injectConfirmPasskey(connInfo, true);
     }
 };
 
@@ -284,6 +325,7 @@ static RoverBleClientCallbacks s_client_cb;
 
 /**
  * @brief Called by NimBLE host task (Core 0) whenever an HID Input Report arrives.
+ *        Zero dynamic allocation: fixed-size static buffer copies & integer math only.
  */
 static void hid_notify_cb(NimBLERemoteCharacteristic *pChr,
                           uint8_t                    *pData,
@@ -340,12 +382,12 @@ static void hid_notify_cb(NimBLERemoteCharacteristic *pChr,
                 trigger_urgent_estop = true;
             }
         }
-        xSemaphoreGive(s_ble_mutex);
+        (void)xSemaphoreGive(s_ble_mutex);
     }
 
     /* ICD v5.0 section 5 rule 5: wake T_ESP_BT_Joy immediately on BTN1 rising edge */
     if (trigger_urgent_estop && (s_estop_notify_task != NULL)) {
-        xTaskNotifyGive(s_estop_notify_task);
+        (void)xTaskNotifyGive(s_estop_notify_task);
     }
 
 #if GW_BLE_RAW_DUMP
@@ -373,28 +415,28 @@ static void hid_notify_cb(NimBLERemoteCharacteristic *pChr,
 }
 
 /**
- * @brief Connect to a discovered gamepad, establish encryption/bonding, inspect
- *        the HID 0x1812 service, and subscribe to Input Report ID 1 (Gamepad).
+ * @brief Connect to a discovered gamepad using the pre-allocated NimBLEClient,
+ *        establish encryption/bonding, inspect HID 0x1812, and subscribe to
+ *        Input Report ID 1 (Gamepad).
  */
 static bool connect_and_subscribe(NimBLEClient        *pClient,
                                   const NimBLEAddress &addr,
                                   const char          *name,
                                   int8_t               rssi)
 {
+    char mac[18];
+    format_mac(addr, mac, sizeof(mac));
     printf("[BLE] Connecting to '%s' [%s] (type=%u, RSSI=%d)...\r\n",
-           name,
-           addr.toString().c_str(),
-           (unsigned)addr.getType(),
-           (int)rssi);
+           name, mac, (unsigned)addr.getType(), (int)rssi);
 
     /* Generous initial parameters + 1M PHY to maximize handshake compatibility */
-    pClient->setConnectionParams(12, 24, 0, 400, 45, 45);
-    pClient->setConnectTimeout(8000);
+    pClient->setConnectionParams(12U, 24U, 0U, 400U, 45U, 45U);
+    pClient->setConnectTimeout(8000U);
 #if CONFIG_BT_NIMBLE_EXT_ADV
     pClient->setConnectPhy(BLE_GAP_LE_PHY_1M_MASK);
 #endif
 
-    /* Defer MTU exchange until after link security is established */
+    /* deleteAttributes=true resets cached services cleanly when reusing pClient */
     if (!pClient->connect(addr, true, false, false)) {
         const int err = pClient->getLastError();
         printf("[BLE] Connection failed: rc=%d (%s)\r\n",
@@ -423,7 +465,7 @@ static bool connect_and_subscribe(NimBLEClient        *pClient,
     NimBLERemoteService *pHidSvc = pClient->getService(k_uuid_hid_service);
     if (pHidSvc == nullptr) {
         printf("[BLE] HID service (0x1812) not found on peer!\r\n");
-        pClient->disconnect();
+        (void)pClient->disconnect();
         return false;
     }
 
@@ -445,6 +487,23 @@ static bool connect_and_subscribe(NimBLEClient        *pClient,
             const uint8_t report_mode = 1U;
             (void)pChr->writeValue(&report_mode, 1U, false);
         }
+
+#if GW_BLE_RAW_DUMP
+        if ((uuid == k_uuid_hid_report_map) && pChr->canRead()) {
+            NimBLEAttValue map_val = pChr->readValue();
+            const uint8_t *mdata   = map_val.data();
+            const size_t   mlen    = map_val.size();
+            printf("[BLE] HID Report Map (0x2A4B): %u bytes\r\n", (unsigned)mlen);
+            for (size_t off = 0U; off < mlen; off += 16U) {
+                char line[64];
+                size_t p = 0U;
+                for (size_t k = 0U; (k < 16U) && ((off + k) < mlen); k++) {
+                    p += (size_t)snprintf(&line[p], sizeof(line) - p, "%02X ", mdata[off + k]);
+                }
+                printf("[BLE_MAP] %03u: %s\r\n", (unsigned)off, line);
+            }
+        }
+#endif
 
         /* Subscribe to notifiable HID Input Report (0x2A4D) characteristics */
         if ((uuid == k_uuid_hid_report) && pChr->canNotify()) {
@@ -480,7 +539,7 @@ static bool connect_and_subscribe(NimBLEClient        *pClient,
 
     if (subscribed_cnt == 0U) {
         printf("[BLE] No notifiable HID Report (0x2A4D) characteristics found!\r\n");
-        pClient->disconnect();
+        (void)pClient->disconnect();
         return false;
     }
 
@@ -510,7 +569,7 @@ static bool connect_and_subscribe(NimBLEClient        *pClient,
         s_joy_state.joy_valid      = 1U;
         s_joy_state.battery_pct    = init_batt_pct;
         s_joy_state.last_report_ms = ble_now_ms();
-        xSemaphoreGive(s_ble_mutex);
+        (void)xSemaphoreGive(s_ble_mutex);
     }
 
 #if GW_BLE_RAW_DUMP
@@ -524,16 +583,16 @@ static bool connect_and_subscribe(NimBLEClient        *pClient,
 }
 
 /* ========================================================================== */
-/* FreeRTOS Task: T_ESP_BLE_Host (Pinned to Core 0)                           */
+/* FreeRTOS Task: T_ESP_BLE_Host (Pinned to Core 0, Static Allocation)        */
 /* ========================================================================== */
 
 static void task_ble_host(void *arg)
 {
     (void)arg;
 
-    NimBLEDevice::init("MiniRover-ESP32");
-    NimBLEDevice::setPower(9); /* +9 dBm TX power */
-    NimBLEDevice::setMTU(256);
+    (void)NimBLEDevice::init("MiniRover-ESP32");
+    (void)NimBLEDevice::setPower(9); /* +9 dBm TX power */
+    (void)NimBLEDevice::setMTU(256U);
 
     /* Configure Just-Works bonding + Secure Connections with ENC + ID keys (HOGP) */
     NimBLEDevice::setSecurityAuth(true, false, true);
@@ -541,45 +600,53 @@ static void task_ble_host(void *arg)
     NimBLEDevice::setSecurityInitKey(BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID);
     NimBLEDevice::setSecurityRespKey(BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID);
 
+    /* Pre-allocate ONE reusable NimBLEClient at boot (no runtime create/delete churn) */
+    NimBLEClient * const pClient = NimBLEDevice::createClient();
+    if (pClient == nullptr) {
+        printf("[ERR] Failed to allocate reusable NimBLEClient\r\n");
+        vTaskDelete(NULL);
+        return;
+    }
+    pClient->setSelfDelete(false, false);
+    pClient->setClientCallbacks(&s_client_cb, false);
+
     NimBLEScan *pScan = NimBLEDevice::getScan();
     pScan->setScanCallbacks(&s_scan_cb, false);
     pScan->setActiveScan(true);
-    pScan->setInterval(45);
-    pScan->setWindow(30);
+    pScan->setInterval(45U);
+    pScan->setWindow(30U);
 
     printf("[BLE] NimBLE Host started on Core %d (bonds=%d) — scanning for 8BitDo...\r\n",
            (int)xPortGetCoreID(), NimBLEDevice::getNumBonds());
 
-    NimBLEClient *pClient = nullptr;
-
     for (;;) {
         /* 1. Maintain active connection */
-        if ((pClient != nullptr) && pClient->isConnected() && !s_link_dropped) {
+        if (pClient->isConnected() && !s_link_dropped) {
             vTaskDelay(pdMS_TO_TICKS(100));
             continue;
         }
 
-        /* 2. Clean up previous disconnected client */
-        if (pClient != nullptr) {
-            if (pClient->isConnected()) {
-                pClient->disconnect();
+        /* 2. Ensure clean disconnected state before reusing pClient */
+        if (pClient->isConnected()) {
+            (void)pClient->disconnect();
+            for (uint8_t wait = 0U; (wait < 10U) && pClient->isConnected(); wait++) {
+                vTaskDelay(pdMS_TO_TICKS(20));
             }
-            NimBLEDevice::deleteClient(pClient);
-            pClient = nullptr;
         }
+        pClient->deleteServices();
         s_link_dropped   = false;
         s_gamepad_handle = 0U;
 
         if ((s_ble_mutex != NULL) &&
             (xSemaphoreTake(s_ble_mutex, pdMS_TO_TICKS(20)) == pdTRUE)) {
             reset_joy_state_locked();
-            xSemaphoreGive(s_ble_mutex);
+            (void)xSemaphoreGive(s_ble_mutex);
         }
 
         /* 3. Active BLE scan — stops immediately inside onResult() upon target match */
         s_target_found = false;
         printf("[BLE] Scanning (%u ms)...\r\n", (unsigned)GW_BLE_SCAN_DURATION_MS);
-        pScan->start(GW_BLE_SCAN_DURATION_MS, false);
+        (void)pScan->start(GW_BLE_SCAN_DURATION_MS, false);
 
         while (pScan->isScanning()) {
             vTaskDelay(pdMS_TO_TICKS(25));
@@ -589,15 +656,8 @@ static void task_ble_host(void *arg)
         /* 4. Connect immediately while target ADV_IND is active */
         if (s_target_found) {
             s_target_found = false;
-            pClient = NimBLEDevice::createClient();
-            if (pClient != nullptr) {
-                pClient->setClientCallbacks(&s_client_cb, false);
-
-                if (!connect_and_subscribe(pClient, s_target_addr, s_target_name, s_target_rssi)) {
-                    NimBLEDevice::deleteClient(pClient);
-                    pClient = nullptr;
-                    vTaskDelay(pdMS_TO_TICKS(500));
-                }
+            if (!connect_and_subscribe(pClient, s_target_addr, s_target_name, s_target_rssi)) {
+                vTaskDelay(pdMS_TO_TICKS(500));
             }
         } else {
             vTaskDelay(pdMS_TO_TICKS(300));
@@ -611,9 +671,9 @@ static void task_ble_host(void *arg)
 
 bool ble_joystick_start(void)
 {
-    s_ble_mutex = xSemaphoreCreateMutex();
+    s_ble_mutex = xSemaphoreCreateMutexStatic(&s_ble_mutex_buf);
     if (s_ble_mutex == NULL) {
-        printf("[ERR] Failed to create BLE state mutex\r\n");
+        printf("[ERR] Failed to create static BLE state mutex\r\n");
         return false;
     }
 
@@ -623,17 +683,18 @@ bool ble_joystick_start(void)
     s_target_found   = false;
     s_gamepad_handle = 0U;
 
-    BaseType_t ok = xTaskCreatePinnedToCore(
+    TaskHandle_t handle = xTaskCreateStaticPinnedToCore(
         task_ble_host,
         "T_ESP_BLE_Host",
         GW_TASK_STACK_BLE_HOST,
         NULL,
         GW_TASK_PRIO_BLE_HOST,
-        NULL,
+        s_ble_task_stack,
+        &s_ble_task_tcb,
         0); /* Core 0: isolated from Core 1 CAN <-> UART2 real-time bridge */
 
-    if (ok != pdPASS) {
-        printf("[ERR] Failed to create T_ESP_BLE_Host task\r\n");
+    if (handle == NULL) {
+        printf("[ERR] Failed to create static T_ESP_BLE_Host task\r\n");
         return false;
     }
     return true;
@@ -650,7 +711,7 @@ bool ble_joystick_is_connected(void)
     if ((s_ble_mutex != NULL) &&
         (xSemaphoreTake(s_ble_mutex, pdMS_TO_TICKS(5)) == pdTRUE)) {
         conn = s_raw_state.connected;
-        xSemaphoreGive(s_ble_mutex);
+        (void)xSemaphoreGive(s_ble_mutex);
     }
     return conn;
 }
@@ -664,7 +725,7 @@ void ble_joystick_get_state(ble_joystick_state_t *out_state)
     if ((s_ble_mutex != NULL) &&
         (xSemaphoreTake(s_ble_mutex, pdMS_TO_TICKS(5)) == pdTRUE)) {
         *out_state = s_joy_state;
-        xSemaphoreGive(s_ble_mutex);
+        (void)xSemaphoreGive(s_ble_mutex);
 
         /* ICD v5.0 sections 2 & 4.2: fail-safe if BLE HID stream stalls > 200 ms */
         if ((out_state->joy_valid != 0U) &&
@@ -688,7 +749,7 @@ void ble_joystick_get_raw(ble_joystick_raw_t *out_raw)
     if ((s_ble_mutex != NULL) &&
         (xSemaphoreTake(s_ble_mutex, pdMS_TO_TICKS(5)) == pdTRUE)) {
         *out_raw = s_raw_state;
-        xSemaphoreGive(s_ble_mutex);
+        (void)xSemaphoreGive(s_ble_mutex);
     } else {
         memset(out_raw, 0, sizeof(*out_raw));
     }
