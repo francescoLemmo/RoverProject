@@ -297,12 +297,15 @@ class RoverBleClientCallbacks final : public NimBLEClientCallbacks {
                                    const ble_gap_upd_params *params) override
     {
         (void)pClient;
-        printf("[BLE] Accepting peer conn params: itvl=%u..%u lat=%u tout=%u\r\n",
+        /* Reject lazy peer parameters that would weaken BLE link-loss fail-safe (> 2.0 s) */
+        const bool safe = (params->supervision_timeout <= 200U) && (params->latency <= 4U);
+        printf("[BLE] %s peer conn params: itvl=%u..%u lat=%u tout=%u\r\n",
+               safe ? "Accepting" : "Rejecting",
                (unsigned)params->itvl_min,
                (unsigned)params->itvl_max,
                (unsigned)params->latency,
                (unsigned)params->supervision_timeout);
-        return true;
+        return safe;
     }
 
     void onAuthenticationComplete(NimBLEConnInfo &connInfo) override
@@ -577,6 +580,10 @@ static bool connect_and_subscribe(NimBLEClient        *pClient,
     s_prev_dump_hdl = 0U;
 #endif
 
+    /* Tighten BLE LL supervision timeout (100 * 10 ms = 1.0 s) for fast link-loss fail-safe
+     * while keeping held-stick positions valid without periodic HID notifications. */
+    (void)pClient->updateConnParams(12U, 16U, 0U, GW_BLE_SUPERVISION_TIMEOUT_10MS);
+
     printf("[BLE] Controller READY (gamepad h=0x%04X, %u channels subscribed)!\r\n",
            (unsigned)s_gamepad_handle, (unsigned)subscribed_cnt);
     return true;
@@ -721,21 +728,20 @@ void ble_joystick_get_state(ble_joystick_state_t *out_state)
     if (out_state == NULL) {
         return;
     }
-    const uint32_t now_ms = ble_now_ms();
     if ((s_ble_mutex != NULL) &&
         (xSemaphoreTake(s_ble_mutex, pdMS_TO_TICKS(5)) == pdTRUE)) {
-        *out_state = s_joy_state;
-        (void)xSemaphoreGive(s_ble_mutex);
-
-        /* ICD v5.0 sections 2 & 4.2: fail-safe if BLE HID stream stalls > 200 ms */
-        if ((out_state->joy_valid != 0U) &&
-            ((now_ms - out_state->last_report_ms) > GW_BLE_FRESHNESS_MS)) {
-            out_state->joy_valid = 0U;
-            out_state->joy_x     = 0;
-            out_state->joy_y     = 0;
-            out_state->btn_estop = 0U;
-            out_state->btn_rearm = 0U;
+        /*
+         * BLE HID (HOGP) sends input reports on change only (a steady held stick
+         * produces zero notifications). Keep the last state valid while the BLE
+         * Link Layer connection is active; link loss is caught by NimBLE's
+         * supervision timeout -> onDisconnect() -> reset_joy_state_locked().
+         */
+        if (s_raw_state.connected && !s_link_dropped) {
+            *out_state = s_joy_state;
+        } else {
+            memset(out_state, 0, sizeof(*out_state));
         }
+        (void)xSemaphoreGive(s_ble_mutex);
     } else {
         memset(out_state, 0, sizeof(*out_state));
     }

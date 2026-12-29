@@ -93,7 +93,7 @@ extern "C" {
 /*                       B7=Buttons[1..8], B8=Buttons[9..16], B9=Battery[%]   */
 /* ========================================================================== */
 #define GW_BLE_SCAN_DURATION_MS    (4000U)      /**< Active BLE scan window [ms] */
-#define GW_BLE_FRESHNESS_MS        (200U)       /**< BLE freshness constant (ICD v5.0) [ms] */
+#define GW_BLE_SUPERVISION_TIMEOUT_10MS (100U)  /**< BLE LL supervision timeout (100*10 ms = 1.0 s) */
 #define GW_BLE_RAW_DUMP_MIN_MS     (40U)        /**< Console throttle for raw HID dump [ms] */
 #define GW_BLE_RAW_DUMP            (0)          /**< 1 = print raw HID hex bytes on change */
 
