@@ -269,6 +269,25 @@ static void gw_handle_actuation_cmd(uint16_t       can_id,
     if (forward_to_g0) {
         /* Forward exact CAN payload untouched (end-to-end CRC protection) */
         gw_send_uart_frame(can_id, data, dlc);
+
+#if GW_DEBUG_VERBOSE
+        static uint32_t act_log_div = 0U;
+        act_log_div++;
+        if (act_log_div >= 25U) {
+            act_log_div = 0U;
+            struct minirover_can_g4_actuation_cmd_t cmd;
+            if (minirover_can_g4_actuation_cmd_unpack(&cmd, data, dlc) == 0) {
+                printf("[CAN->UART] ID=0x%03X | seq=%3u | mode=%u | v=%4d mm/s | w=%4d | en=%u | brk=%u\r\n",
+                       can_id,
+                       (unsigned)cmd.seq_cnt,
+                       (unsigned)cmd.sys_mode,
+                       (int)cmd.v_ref,
+                       (int)cmd.w_ref,
+                       (unsigned)cmd.enable_motors,
+                       (unsigned)cmd.smooth_brake);
+            }
+        }
+#endif
     }
 }
 
@@ -526,6 +545,28 @@ static void task_uart2can(void *arg)
                             g_state.uart_rx_total++;
                             xSemaphoreGive(g_state_mutex);
                         }
+
+#if GW_DEBUG_VERBOSE
+                        if (frame.can_id == MINIROVER_CAN_G0_ODOM_FRAME_ID) {
+                            static uint32_t odom_log_div = 0U;
+                            odom_log_div++;
+                            if (odom_log_div >= 25U) {
+                                odom_log_div = 0U;
+                                const bool can_crc_ok =
+                                    gw_verify_can_crc(frame.can_id, frame.payload, frame.len);
+                                struct minirover_can_g0_odom_t odom;
+                                if (minirover_can_g0_odom_unpack(&odom, frame.payload, frame.len) == 0) {
+                                    printf("[UART->CAN] ID=0x30C (G0_ODOM) | seq=%3u | vL=%4d vR=%4d mm/s | pwm=%3u%% | en=%u | CAN_CRC=%s\r\n",
+                                           (unsigned)odom.seq_cnt,
+                                           (int)odom.v_l_meas,
+                                           (int)odom.v_r_meas,
+                                           (unsigned)odom.pwm_avg_pct,
+                                           (unsigned)odom.motors_enabled,
+                                           can_crc_ok ? "OK" : "ERR");
+                                }
+                            }
+                        }
+#endif
                     } else {
                         /* Useful during bench UART2 loopback tests (GPIO17 <-> GPIO16) */
                         if (xSemaphoreTake(g_state_mutex, pdMS_TO_TICKS(5)) == pdTRUE) {

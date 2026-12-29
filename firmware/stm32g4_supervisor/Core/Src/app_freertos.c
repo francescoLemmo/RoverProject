@@ -49,6 +49,10 @@ typedef struct {
   uint8_t                                joy_fresh;
   uint32_t                               joy_last_rx_tick;
   struct minirover_can_esp32_joystick_t  joy_msg;
+  uint8_t                                odom_seen;
+  uint8_t                                odom_fresh;
+  uint32_t                               odom_last_rx_tick;
+  struct minirover_can_g0_odom_t         odom_msg;
   uint8_t                                diag_valid;
   uint8_t                                diag_fresh;
   struct minirover_can_g4_diag_t         diag_msg;
@@ -63,6 +67,16 @@ typedef struct {
 /* USER CODE BEGIN PD */
 /* Uncomment to compile with timed WCET stubs (RTSA deliverable) */
 /* #define RTSA_STUB_MODE */
+
+/*
+ * Temporary bench-test drive bridge (M4/M5 integration with STM32G071):
+ * translates 0x40B joy_y into straight forward/reverse 0x20A ACTUATION_CMD
+ * (w_ref = 0, speed capped at degraded 50% = +/-250 mm/s).
+ * Disable once the Stateflow G4_Supervisor task is integrated.
+ */
+#define G4_BENCH_DRIVE_TEST
+#define BENCH_DRIVE_PERIOD_MS (MINIROVER_CAN_G4_ACTUATION_CMD_CYCLE_TIME_MS) /**< 20 ms TX period */
+#define BENCH_DRIVE_V_MAX_MMS (250)     /**< Bench cap: 0.25 m/s (50% degraded max, ~7.7 rad/s) */
 
 #define VDDA_APPLI_MV         (3300UL)  /**< Analog reference voltage VDDA [mV] */
 
@@ -104,6 +118,16 @@ static volatile uint8_t g_thermal_state    = MINIROVER_CAN_G4_DIAG_THERMAL_STATE
 static volatile uint8_t g_can_err_cnt      = 0U; /**< Saturating CAN RX/TX error counter */
 static volatile uint8_t g_emergency_active = 0U; /**< 1 while G4 EMERGENCY latch is active */
 static CanRxLogSnapshot_t g_can_rx_log     = {0}; /**< Latest CAN RX frames for low-prio logging */
+#ifdef G4_BENCH_DRIVE_TEST
+static osThreadId_t T_G4_BenchActHandle    = NULL;
+static const osThreadAttr_t T_G4_BenchAct_attributes = {
+  .name       = "T_G4_BenchAct",
+  .priority   = (osPriority_t) osPriorityAboveNormal,
+  .stack_size = 256 * 4
+};
+static struct minirover_can_g4_actuation_cmd_t g_bench_act_tx = {0};
+static uint8_t g_bench_act_valid           = 0U;
+#endif /* G4_BENCH_DRIVE_TEST */
 /* USER CODE END Variables */
 /* Definitions for T_G4_CAN_Rx */
 osThreadId_t T_G4_CAN_RxHandle;
@@ -151,6 +175,10 @@ static void CAN_IncErrCnt(void);
 static void CAN_SendDiag(int32_t temp_c, uint8_t thermal_state, uint8_t err_cnt, uint8_t seq);
 static void CAN_SendSonars(const SonarTdm_Snapshot_t *snap, uint8_t seq);
 static void CAN_SendEstop(uint8_t stop_reason, uint8_t hard_lock, uint8_t seq);
+#ifdef G4_BENCH_DRIVE_TEST
+static void CAN_SendActuationCmd(const struct minirover_can_g4_actuation_cmd_t *cmd);
+static void StartTaskBenchAct(void *argument);
+#endif /* G4_BENCH_DRIVE_TEST */
 static void CAN_HandleRxFrame(const FDCAN_RxHeaderTypeDef *hdr, const uint8_t *data);
 static void Sonar_FormatVal(uint16_t dist_cm, uint8_t valid, char *buf, size_t len);
 /* USER CODE END FunctionPrototypes */
@@ -205,7 +233,9 @@ void MX_FREERTOS_Init(void) {
   T_G4_Sonar_TDMHandle = osThreadNew(StartTaskSonarTdm, NULL, &T_G4_Sonar_TDM_attributes);
 
   /* USER CODE BEGIN RTOS_THREADS */
-  /* add threads, ... */
+#ifdef G4_BENCH_DRIVE_TEST
+  T_G4_BenchActHandle = osThreadNew(StartTaskBenchAct, NULL, &T_G4_BenchAct_attributes);
+#endif /* G4_BENCH_DRIVE_TEST */
   /* USER CODE END RTOS_THREADS */
 
   /* USER CODE BEGIN RTOS_EVENTS */
@@ -444,6 +474,50 @@ void StartTaskTempHealth(void *argument)
                      (unsigned int)rx_log.joy_msg.btn_estop,
                      (unsigned int)rx_log.joy_msg.btn_rearm,
                      (unsigned int)rx_log.joy_msg.joy_valid);
+          }
+          UART_Log(line);
+        }
+
+#ifdef G4_BENCH_DRIVE_TEST
+        struct minirover_can_g4_actuation_cmd_t act_snap;
+        uint8_t act_valid = 0U;
+        taskENTER_CRITICAL();
+        act_valid = g_bench_act_valid;
+        act_snap  = g_bench_act_tx;
+        taskEXIT_CRITICAL();
+        if (act_valid != 0U)
+        {
+          snprintf(line, sizeof(line),
+                   "[CAN_TX] ID=0x20A (ACT) | seq=%3u | mode=%u | v=%4d mm/s | w=%4d | en=%u | brk=%u\r\n",
+                   (unsigned int)act_snap.seq_cnt,
+                   (unsigned int)act_snap.sys_mode,
+                   (int)act_snap.v_ref,
+                   (int)act_snap.w_ref,
+                   (unsigned int)act_snap.enable_motors,
+                   (unsigned int)act_snap.smooth_brake);
+          UART_Log(line);
+        }
+#endif /* G4_BENCH_DRIVE_TEST */
+
+        if (rx_log.odom_seen != 0U)
+        {
+          uint32_t odom_age_ms = osKernelGetTickCount() - rx_log.odom_last_rx_tick;
+          if (odom_age_ms > ROVER_HB_TIMEOUT_MS)
+          {
+            snprintf(line, sizeof(line),
+                     "[CAN_RX] ID=0x30C (G0_ODOM) | TIMEOUT (%lu ms > %u ms)\r\n",
+                     (unsigned long)odom_age_ms, (unsigned int)ROVER_HB_TIMEOUT_MS);
+          }
+          else
+          {
+            snprintf(line, sizeof(line),
+                     "[CAN_RX] ID=0x30C (G0_ODOM) | seq=%3u (%s) | vL=%4d vR=%4d mm/s | pwm=%3u%% | en=%u | CRC=OK\r\n",
+                     (unsigned int)rx_log.odom_msg.seq_cnt,
+                     (rx_log.odom_fresh != 0U) ? "OK" : "STALE",
+                     (int)rx_log.odom_msg.v_l_meas,
+                     (int)rx_log.odom_msg.v_r_meas,
+                     (unsigned int)rx_log.odom_msg.pwm_avg_pct,
+                     (unsigned int)rx_log.odom_msg.motors_enabled);
           }
           UART_Log(line);
         }
@@ -783,6 +857,121 @@ static void CAN_SendEstop(uint8_t stop_reason, uint8_t hard_lock, uint8_t seq)
   }
 }
 
+#ifdef G4_BENCH_DRIVE_TEST
+/**
+ * @brief  Pack and transmit CAN_G4_ACTUATION_CMD (0x20A, 8 bytes) with ICD v5.0 CRC-8.
+ * @param  cmd Pointer to populated actuation command structure (crc8 field ignored).
+ */
+static void CAN_SendActuationCmd(const struct minirover_can_g4_actuation_cmd_t *cmd)
+{
+  if (cmd == NULL)
+  {
+    return;
+  }
+
+  uint8_t tx_data[MINIROVER_CAN_G4_ACTUATION_CMD_LENGTH];
+  if (minirover_can_g4_actuation_cmd_pack(tx_data, cmd, sizeof(tx_data)) ==
+      (int)MINIROVER_CAN_G4_ACTUATION_CMD_LENGTH)
+  {
+    tx_data[MINIROVER_CAN_G4_ACTUATION_CMD_LENGTH - 1U] = rover_crc8_can_compute(
+      (uint16_t)MINIROVER_CAN_G4_ACTUATION_CMD_FRAME_ID,
+      tx_data,
+      MINIROVER_CAN_G4_ACTUATION_CMD_LENGTH - 1U
+    );
+    (void)CAN_SendFrame(MINIROVER_CAN_G4_ACTUATION_CMD_FRAME_ID, tx_data,
+                        MINIROVER_CAN_G4_ACTUATION_CMD_LENGTH);
+  }
+}
+
+/**
+ * @brief  Temporary 20 ms bench-test task: maps 0x40B joy_y to straight
+ *         forward/reverse 0x20A CAN_G4_ACTUATION_CMD (w_ref = 0) for G0 PID testing.
+ */
+static void StartTaskBenchAct(void *argument)
+{
+  (void)argument;
+
+  uint32_t next_tick = osKernelGetTickCount();
+  uint8_t  act_seq   = 0U;
+
+  for (;;)
+  {
+    uint32_t now_tick = osKernelGetTickCount();
+    CanRxLogSnapshot_t rx_snap;
+    taskENTER_CRITICAL();
+    rx_snap = g_can_rx_log;
+    taskEXIT_CRITICAL();
+
+    const bool joy_ok =
+      (rx_snap.joy_seen != 0U) &&
+      (rx_snap.joy_msg.joy_valid != 0U) &&
+      ((now_tick - rx_snap.joy_last_rx_tick) <= ROVER_HB_TIMEOUT_MS);
+
+    struct minirover_can_g4_actuation_cmd_t cmd = {0};
+    cmd.seq_cnt = act_seq++;
+
+    if (g_emergency_active != 0U)
+    {
+      /* EMERGENCY latched: keep motors disabled with zero setpoint */
+      cmd.sys_mode      = MINIROVER_CAN_G4_ACTUATION_CMD_SYS_MODE_SYS_MODE_EMERGENCY_CHOICE;
+      cmd.derating_lvl  = MINIROVER_CAN_G4_ACTUATION_CMD_DERATING_LVL_DERATING_STOP_CHOICE;
+      cmd.maneuver_cmd  = MINIROVER_CAN_G4_ACTUATION_CMD_MANEUVER_CMD_CMD_STOP_CHOICE;
+      cmd.v_ref         = 0;
+      cmd.w_ref         = 0;
+      cmd.enable_motors = 0U;
+      cmd.smooth_brake  = 0U;
+    }
+    else if (!joy_ok)
+    {
+      /* Controller absent or timed out (> 60 ms): fail-safe zero command */
+      cmd.sys_mode      = MINIROVER_CAN_G4_ACTUATION_CMD_SYS_MODE_SYS_MODE_DEGRADED_CHOICE;
+      cmd.derating_lvl  = MINIROVER_CAN_G4_ACTUATION_CMD_DERATING_LVL_DERATING_50_PCT_CHOICE;
+      cmd.maneuver_cmd  = MINIROVER_CAN_G4_ACTUATION_CMD_MANEUVER_CMD_CMD_BRAKE_SMOOTH_CHOICE;
+      cmd.v_ref         = 0;
+      cmd.w_ref         = 0;
+      cmd.enable_motors = 0U;
+      cmd.smooth_brake  = 1U;
+    }
+    else
+    {
+      /* Straight forward/reverse test only: map joy_y [-1000..+1000] -> [-250..+250] mm/s */
+      int32_t v_mms = ((int32_t)rx_snap.joy_msg.joy_y * (int32_t)BENCH_DRIVE_V_MAX_MMS) / 1000;
+      if (v_mms > BENCH_DRIVE_V_MAX_MMS)
+      {
+        v_mms = BENCH_DRIVE_V_MAX_MMS;
+      }
+      else if (v_mms < -BENCH_DRIVE_V_MAX_MMS)
+      {
+        v_mms = -BENCH_DRIVE_V_MAX_MMS;
+      }
+
+      cmd.sys_mode      = MINIROVER_CAN_G4_ACTUATION_CMD_SYS_MODE_SYS_MODE_DEGRADED_CHOICE;
+      cmd.derating_lvl  = MINIROVER_CAN_G4_ACTUATION_CMD_DERATING_LVL_DERATING_50_PCT_CHOICE;
+      cmd.maneuver_cmd  = (v_mms != 0)
+                            ? MINIROVER_CAN_G4_ACTUATION_CMD_MANEUVER_CMD_CMD_DRIVE_MANUAL_CHOICE
+                            : MINIROVER_CAN_G4_ACTUATION_CMD_MANEUVER_CMD_CMD_STOP_CHOICE;
+      cmd.v_ref         = (int16_t)v_mms;
+      cmd.w_ref         = 0;
+      cmd.enable_motors = 1U;
+      cmd.smooth_brake  = 0U;
+    }
+
+    CAN_SendActuationCmd(&cmd);
+
+    taskENTER_CRITICAL();
+    g_bench_act_tx    = cmd;
+    g_bench_act_valid = 1U;
+    taskEXIT_CRITICAL();
+
+    next_tick += BENCH_DRIVE_PERIOD_MS;
+    if (osDelayUntil(next_tick) != osOK)
+    {
+      next_tick = osKernelGetTickCount();
+    }
+  }
+}
+#endif /* G4_BENCH_DRIVE_TEST */
+
 /**
  * @brief  Validate ICD v3.0 CRC-8 and sequence freshness, then decode incoming CAN frames.
  * @param  hdr  Pointer to received FDCAN header.
@@ -798,6 +987,9 @@ static void CAN_HandleRxFrame(const FDCAN_RxHeaderTypeDef *hdr, const uint8_t *d
   static uint8_t  joy_prev_seq     = 0U;
   static uint32_t joy_last_tick    = 0U;
   static uint8_t  joy_prev_rearm   = 0U;
+  static uint8_t  odom_seq_init    = 0U;
+  static uint8_t  odom_prev_seq    = 0U;
+  static uint32_t odom_last_tick   = 0U;
 
   if (hdr->Identifier == MINIROVER_CAN_G4_DIAG_FRAME_ID)
   {
@@ -1008,6 +1200,65 @@ static void CAN_HandleRxFrame(const FDCAN_RxHeaderTypeDef *hdr, const uint8_t *d
       g_can_rx_log.joy_fresh = 0U;
       taskEXIT_CRITICAL();
     }
+  }
+  else if (hdr->Identifier == MINIROVER_CAN_G0_ODOM_FRAME_ID)
+  {
+    if (hdr->DataLength != FDCAN_DLC_BYTES_8)
+    {
+      CAN_IncErrCnt();
+      return;
+    }
+
+    uint8_t expected_crc = rover_crc8_can_compute(
+      (uint16_t)hdr->Identifier,
+      data,
+      MINIROVER_CAN_G0_ODOM_LENGTH - 1U
+    );
+
+    if (expected_crc != data[MINIROVER_CAN_G0_ODOM_LENGTH - 1U])
+    {
+      CAN_IncErrCnt();
+      taskENTER_CRITICAL();
+      g_can_rx_log.crc_err_seen    = 1U;
+      g_can_rx_log.last_crc_err_id = (uint16_t)hdr->Identifier;
+      taskEXIT_CRITICAL();
+      return;
+    }
+
+    struct minirover_can_g0_odom_t odom_msg;
+    if (minirover_can_g0_odom_unpack(&odom_msg, data, MINIROVER_CAN_G0_ODOM_LENGTH) != 0)
+    {
+      return;
+    }
+
+    uint32_t now_tick = osKernelGetTickCount();
+    bool seq_fresh = true;
+
+    if ((odom_seq_init == 0U) || ((now_tick - odom_last_tick) > ROVER_G0_WDG_TIMEOUT_MS))
+    {
+      odom_seq_init  = 1U;
+      odom_prev_seq  = odom_msg.seq_cnt;
+      odom_last_tick = now_tick;
+    }
+    else if (rover_seq_is_fresh(odom_msg.seq_cnt, odom_prev_seq))
+    {
+      odom_prev_seq  = odom_msg.seq_cnt;
+      odom_last_tick = now_tick;
+    }
+    else
+    {
+      seq_fresh = false;
+    }
+
+    taskENTER_CRITICAL();
+    g_can_rx_log.odom_seen         = 1U;
+    g_can_rx_log.odom_fresh        = seq_fresh ? 1U : 0U;
+    if (seq_fresh)
+    {
+      g_can_rx_log.odom_last_rx_tick = now_tick;
+      g_can_rx_log.odom_msg          = odom_msg;
+    }
+    taskEXIT_CRITICAL();
   }
 }
 
